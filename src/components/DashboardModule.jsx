@@ -23,6 +23,7 @@ import {
   ArrowUpRight,
   Plus,
   AlertTriangle,
+  Wallet,
 } from 'lucide-react';
 import { db } from '../firebase';
 
@@ -97,8 +98,10 @@ export default function DashboardModule({ companyId, onNavigate }) {
 
   const totalPOValue = pos.reduce((acc, p) => acc + getPoTotal(p), 0);
   const totalPaid = pos.reduce((acc, p) => acc + getPoPaid(p), 0);
-  const pendingBalance = Math.max(0, totalPOValue - totalPaid);
+  const pendingBalance = Math.max(0, Math.round((totalPOValue - totalPaid) * 100) / 100);
   const paidPct = totalPOValue > 0 ? Math.min(100, Math.round((totalPaid / totalPOValue) * 100)) : 0;
+  const duePct = totalPOValue > 0 ? Math.max(0, 100 - paidPct) : 0;
+  const unpaidPosCount = pos.filter((p) => getPoTotal(p) - getPoPaid(p) > 0).length;
 
   const deliveredCount = pos.filter((p) => p.status === 'Delivered').length;
   const shippedCount = pos.filter((p) => p.status === 'Shipped' || p.shipped).length;
@@ -130,7 +133,6 @@ export default function DashboardModule({ companyId, onNavigate }) {
       Paid: getPoPaid(p),
     }));
 
-  // Top Suppliers
   const supplierTotals = {};
   pos.forEach((p) => {
     const key = (p.supplierName || 'Unknown').trim();
@@ -143,7 +145,6 @@ export default function DashboardModule({ companyId, onNavigate }) {
     .slice(0, 5);
   const maxSupVal = topSuppliers[0]?.[1]?.value || 1;
 
-  // Top Medicines
   const medTotals = {};
   pos.forEach((p) => {
     if (Array.isArray(p.items) && p.items.length > 0) {
@@ -165,7 +166,6 @@ export default function DashboardModule({ companyId, onNavigate }) {
     .slice(0, 5);
   const maxMedVal = topMedicines[0]?.[1]?.value || 1;
 
-  // Upcoming / Overdue Deliveries
   const deliveryWatchlist = pos
     .filter((p) => p.expectedDeliveryDate && p.status !== 'Delivered' && p.status !== 'Cancelled')
     .sort((a, b) => String(a.expectedDeliveryDate).localeCompare(String(b.expectedDeliveryDate)))
@@ -203,8 +203,8 @@ export default function DashboardModule({ companyId, onNavigate }) {
         )}
       </div>
 
-      {/* 4 Executive KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* 5 Executive KPI Cards (Including Dedicated Total Amount Due) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="glass-card rounded-2xl p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-400">Total PO Volume</span>
@@ -223,7 +223,7 @@ export default function DashboardModule({ companyId, onNavigate }) {
 
         <div className="glass-card rounded-2xl p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-400">Paid vs Balance</span>
+            <span className="text-xs font-medium text-slate-400">Amount Paid</span>
             <div className="w-8 h-8 rounded-xl bg-sky-500/15 flex items-center justify-center">
               <CheckCircle2 className="w-4 h-4 text-sky-400" />
             </div>
@@ -234,9 +234,27 @@ export default function DashboardModule({ companyId, onNavigate }) {
           <div className="mt-2 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
             <div className="h-full bg-gradient-to-r from-sky-500 to-emerald-400 rounded-full" style={{ width: `${paidPct}%` }} />
           </div>
+          <div className="text-[11px] text-slate-400 mt-1.5 tabular-nums">
+            {paidPct}% of total PO value settled
+          </div>
+        </div>
+
+        <div className="glass-card rounded-2xl p-5 border-amber-500/20">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-amber-300">Total Amount Due</span>
+            <div className="w-8 h-8 rounded-xl bg-amber-500/15 flex items-center justify-center">
+              <Wallet className="w-4 h-4 text-amber-400" />
+            </div>
+          </div>
+          <div className="text-2xl font-extrabold text-amber-300 mt-3 tabular-nums">
+            ₹{pendingBalance.toLocaleString('en-IN')}
+          </div>
+          <div className="mt-2 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+            <div className="h-full bg-gradient-to-r from-amber-500 to-rose-500 rounded-full" style={{ width: `${duePct}%` }} />
+          </div>
           <div className="text-[11px] text-slate-400 mt-1.5 flex justify-between tabular-nums">
-            <span>{paidPct}% settled</span>
-            <span className="text-amber-300">Due ₹{pendingBalance.toLocaleString('en-IN')}</span>
+            <span>{duePct}% pending</span>
+            <span className="text-amber-200">{unpaidPosCount} POs due</span>
           </div>
         </div>
 
@@ -262,13 +280,13 @@ export default function DashboardModule({ companyId, onNavigate }) {
         <div className="glass-card rounded-2xl p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-400">Compliance Health</span>
-            <div className="w-8 h-8 rounded-xl bg-amber-500/15 flex items-center justify-center">
-              <FileCheck2 className="w-4 h-4 text-amber-400" />
+            <div className="w-8 h-8 rounded-xl bg-emerald-500/15 flex items-center justify-center">
+              <FileCheck2 className="w-4 h-4 text-emerald-400" />
             </div>
           </div>
           <div className="text-2xl font-extrabold text-white mt-3 tabular-nums">{compliancePct}%</div>
           <div className="mt-2 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-            <div className="h-full bg-amber-400 rounded-full" style={{ width: `${compliancePct}%` }} />
+            <div className="h-full bg-emerald-400 rounded-full" style={{ width: `${compliancePct}%` }} />
           </div>
           <div className="text-[11px] text-slate-400 mt-1.5">
             GST • DL • FSSAI ({customers.length} customers)
