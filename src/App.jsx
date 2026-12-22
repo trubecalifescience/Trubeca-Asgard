@@ -50,6 +50,7 @@ export default function App() {
   const [operationalCompany, setOperationalCompany] = useState('trubeca');
   const [tab, setTab] = useState('dashboard');
   const [toast, setToast] = useState('');
+  const [poDraftSupplier, setPoDraftSupplier] = useState(null);
 
   const canSwitchCompany = isMaster || profile?.companyScope === 'both';
   const showDashboard = isMaster || Boolean(profile?.modules?.dashboard ?? true);
@@ -238,7 +239,13 @@ export default function App() {
               <DashboardModule companyId={activeCompany} onNavigate={(nextTab) => setTab(nextTab)} />
             )}
             {tab === 'pos' && showPurchaseOrders && (
-              <PurchaseOrdersModule companyId={targetCompany} isMaster={isMaster} notify={notify} />
+              <PurchaseOrdersModule
+                companyId={targetCompany}
+                isMaster={isMaster}
+                notify={notify}
+                preselectedSupplier={poDraftSupplier}
+                onClearPreselected={() => setPoDraftSupplier(null)}
+              />
             )}
             {tab === 'customers' && showCustomers && (
               <CustomersModule
@@ -252,7 +259,15 @@ export default function App() {
               <MedicinesModule companyId={targetCompany} isMaster={isMaster} notify={notify} />
             )}
             {tab === 'suppliers' && showSuppliers && (
-              <SuppliersModule companyId={targetCompany} isMaster={isMaster} notify={notify} />
+              <SuppliersModule
+                companyId={targetCompany}
+                isMaster={isMaster}
+                notify={notify}
+                onCreatePo={(supplier) => {
+                  setPoDraftSupplier(supplier);
+                  setTab('pos');
+                }}
+              />
             )}
             {tab === 'team' && isMaster && <TeamAccessPanel notify={notify} />}
           </div>
