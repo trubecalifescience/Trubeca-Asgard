@@ -37,13 +37,17 @@ const STATUS_COLORS = {
 
 function getPoTotal(p) {
   if (Array.isArray(p.items) && p.items.length > 0) {
-    return Math.round(
-      p.items.reduce((s, it) => {
-        const taxable = Number(it.qtyOrdered || 0) * Number(it.rate || 0) + Number(it.devCharge || 0);
-        const gst = (taxable * Number(it.gstRate ?? 0)) / 100;
-        return s + taxable + gst;
-      }, 0) * 100
-    ) / 100;
+    return (
+      Math.round(
+        p.items.reduce((s, it) => {
+          const base = Number(it.qtyOrdered || 0) * Number(it.rate || 0);
+          const dev = Number(it.devCharge || 0);
+          const medGst = (base * Number(it.gstRate ?? 0)) / 100;
+          const devGst = (dev * Number(it.devGstRate ?? it.gstRate ?? 0)) / 100;
+          return s + base + dev + medGst + devGst;
+        }, 0) * 100
+      ) / 100
+    );
   }
   return Number(p.totalAmount || 0);
 }
