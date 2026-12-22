@@ -28,7 +28,6 @@ const STATUS_BADGE = {
   Cancelled: 'bg-rose-500/20 text-rose-200 border-rose-400/40',
 };
 
-// Full-row visual tint + left accent bar for each status
 const STATUS_ROW_STYLE = {
   Pending: 'bg-amber-500/[0.07] hover:bg-amber-500/[0.13] border-l-4 border-l-amber-400',
   'In Progress': 'bg-sky-500/[0.08] hover:bg-sky-500/[0.14] border-l-4 border-l-sky-400',
@@ -98,7 +97,13 @@ function getPaymentStatus(total, paid) {
   return { label: 'Partial', cls: 'bg-amber-500/20 text-amber-200 border-amber-500/30' };
 }
 
-export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
+export default function PurchaseOrdersModule({
+  companyId,
+  isMaster,
+  notify,
+  preselectedSupplier,
+  onClearPreselected,
+}) {
   const activeCompany = companyId === 'both' ? 'trubeca' : companyId;
   const [pos, setPos] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -108,12 +113,13 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [customSupplierMode, setCustomSupplierMode] = useState(false);
   const [printPo, setPrintPo] = useState(null);
 
   const today = new Date().toISOString().slice(0, 10);
   const [form, setForm] = useState({
     poNumber: '',
+    supplierId: '',
+    supplierCode: '',
     supplierName: '',
     orderDate: today,
     expectedDeliveryDate: '',
@@ -151,6 +157,36 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
     };
   }, [activeCompany]);
 
+  const generatePoNumber = () => {
+    const prefix = activeCompany === 'asgard' ? 'ASG' : 'TRB';
+    const yr = new Date().getFullYear();
+    const num = String(pos.length + 1).padStart(3, '0');
+    return `${prefix}-PO-${yr}-${num}`;
+  };
+
+  // Auto-open New PO modal when launched from Suppliers tab
+  useEffect(() => {
+    if (!preselectedSupplier) return;
+    setEditingId(null);
+    setForm({
+      poNumber: generatePoNumber(),
+      supplierId: preselectedSupplier.id || '',
+      supplierCode: preselectedSupplier.supplierCode || '',
+      supplierName: preselectedSupplier.name || '',
+      orderDate: today,
+      expectedDeliveryDate: '',
+      status: 'Pending',
+      shipped: false,
+      sentOnPortal: false,
+      notes: '',
+      items: [emptyItem()],
+      payments: [],
+    });
+    setNewPay({ amount: '', date: today, mode: 'NEFT / RTGS', note: '' });
+    setModalOpen(true);
+    onClearPreselected?.();
+  }, [preselectedSupplier]);
+
   const allMedicines = useMemo(() => {
     const seed = SEED_MEDICINES[activeCompany] || [];
     const seen = new Set();
@@ -173,19 +209,13 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
     return map;
   }, [allMedicines]);
 
-  const generatePoNumber = () => {
-    const prefix = activeCompany === 'asgard' ? 'ASG' : 'TRB';
-    const yr = new Date().getFullYear();
-    const num = String(pos.length + 1).padStart(3, '0');
-    return `${prefix}-PO-${yr}-${num}`;
-  };
-
   const openNew = () => {
     setEditingId(null);
-    setCustomSupplierMode(false);
     setForm({
       poNumber: generatePoNumber(),
-      supplierName: suppliers[0]?.name || '',
+      supplierId: '',
+      supplierCode: '',
+      supplierName: '',
       orderDate: today,
       expectedDeliveryDate: '',
       status: 'Pending',
@@ -201,8 +231,6 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
 
   const openEdit = (po) => {
     setEditingId(po.id);
-    const supExists = suppliers.some((s) => s.name === po.supplierName);
-    setCustomSupplierMode(!supExists && Boolean(po.supplierName));
     const items =
       Array.isArray(po.items) && po.items.length > 0
         ? po.items.map((it) => ({
@@ -234,6 +262,8 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
       : [];
     setForm({
       poNumber: po.poNumber || '',
+      supplierId: po.supplierId || '',
+      supplierCode: po.supplierCode || '',
       supplierName: po.supplierName || '',
       orderDate: po.orderDate || po.createdAt?.slice(0, 10) || today,
       expectedDeliveryDate: po.expectedDeliveryDate || '',
@@ -246,6 +276,29 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
     });
     setNewPay({ amount: '', date: today, mode: 'NEFT / RTGS', note: '' });
     setModalOpen(true);
+  };
+
+  const handleSupplierInput = (val) => {
+    const matched = suppliers.find(
+      (s) =>
+        `${s.supplierCode ? `${s.supplierCode} — ` : ''}${s.name}`.toLowerCase() === val.trim().toLowerCase() ||
+        (s.name || '').trim().toLowerCase() === val.trim().toLowerCase()
+    );
+    if (matched) {
+      setForm({
+        ...form,
+        supplierId: matched.id,
+        supplierCode: matched.supplierCode || '',
+        supplierName: matched.name,
+      });
+    } else {
+      setForm({
+        ...form,
+        supplierId: '',
+        supplierCode: '',
+        supplierName: val,
+      });
+    }
   };
 
   const updateItem = (idx, field, val) => {
@@ -322,6 +375,8 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
     const isShipped = form.status === 'Shipped' || Boolean(form.shipped);
     const payload = {
       poNumber: form.poNumber,
+      supplierId: form.supplierId || '',
+      supplierCode: form.supplierCode || '',
       supplierName: form.supplierName,
       orderDate: form.orderDate,
       expectedDeliveryDate: form.expectedDeliveryDate,
@@ -378,7 +433,9 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
   const filteredPos = pos.filter((p) => {
     const matchesStatus = statusFilter === 'All' || (p.status || 'Pending') === statusFilter;
     const medNames = Array.isArray(p.items) ? p.items.map((i) => i.medicine).join(' ') : p.medicine || '';
-    const matchesQ = `${p.poNumber || ''} ${p.supplierName || ''} ${medNames}`.toLowerCase().includes(search.toLowerCase());
+    const matchesQ = `${p.poNumber || ''} ${p.supplierCode || ''} ${p.supplierName || ''} ${medNames}`
+      .toLowerCase()
+      .includes(search.toLowerCase());
     return matchesStatus && matchesQ;
   });
 
@@ -388,7 +445,11 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
 
   const letterhead = COMPANY_LETTERHEAD[activeCompany] || COMPANY_LETTERHEAD.trubeca;
   const printSupplier = printPo
-    ? suppliers.find((s) => (s.name || '').trim().toLowerCase() === (printPo.supplierName || '').trim().toLowerCase())
+    ? suppliers.find(
+        (s) =>
+          (printPo.supplierId && s.id === printPo.supplierId) ||
+          (s.name || '').trim().toLowerCase() === (printPo.supplierName || '').trim().toLowerCase()
+      )
     : null;
   const printBreakdown = printPo ? calcItemsBreakdown(printPo.items || []) : { subtotal: 0, devTotal: 0, gstTotal: 0, total: 0 };
   const printPaid = printPo ? (Array.isArray(printPo.payments) ? calcPaid(printPo.payments) : Number(printPo.advancePaid || 0)) : 0;
@@ -500,7 +561,14 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
                     )}
                   </td>
                   <td className="px-4 py-3.5">
-                    <div className="font-bold text-white">{p.supplierName}</div>
+                    <div className="flex items-center gap-2">
+                      {p.supplierCode && (
+                        <span className="font-mono text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30 px-1.5 py-0.5 rounded">
+                          {p.supplierCode}
+                        </span>
+                      )}
+                      <span className="font-bold text-white">{p.supplierName}</span>
+                    </div>
                     <div className="flex flex-wrap gap-1 mt-1.5">
                       {items.length > 0 ? (
                         items.map((i, idx) => (
@@ -639,13 +707,21 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
                   {editingId ? `Edit Purchase Order • ${form.poNumber}` : 'Create New Purchase Order'}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Choose supplier from dropdown, set GST % per medicine, track partial payments & portal dispatch.
+                  Search supplier by name or ID, set separate Med & Dev GST %, track partial payments & portal dispatch.
                 </p>
               </div>
               <button type="button" onClick={() => setModalOpen(false)} className="p-2 rounded-xl hover:bg-white/10 text-slate-400">
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            <datalist id="po-supplier-catalog">
+              {suppliers.map((s) => (
+                <option key={s.id} value={`${s.supplierCode ? `${s.supplierCode} — ` : ''}${s.name}`}>
+                  {s.gstNo ? `GST: ${s.gstNo}` : s.address || ''}
+                </option>
+              ))}
+            </datalist>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               <div>
@@ -659,41 +735,17 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
               </div>
 
               <div className="lg:col-span-2">
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] text-slate-400">Supplier *</label>
-                  <button
-                    type="button"
-                    onClick={() => setCustomSupplierMode(!customSupplierMode)}
-                    className="text-[11px] text-emerald-400 hover:underline"
-                  >
-                    {customSupplierMode ? 'Use supplier dropdown' : '+ Type custom supplier'}
-                  </button>
-                </div>
-                {!customSupplierMode ? (
-                  <select
-                    required
-                    value={form.supplierName}
-                    onChange={(e) => setForm({ ...form, supplierName: e.target.value })}
-                    className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-sm"
-                  >
-                    <option value="">
-                      {suppliers.length > 0 ? 'Select a saved supplier...' : 'No suppliers saved yet — add in Suppliers tab or click "+ Type custom"'}
-                    </option>
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.name}>
-                        {s.name} {s.gstNo ? `(${s.gstNo})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    required
-                    placeholder="Enter custom supplier name"
-                    value={form.supplierName}
-                    onChange={(e) => setForm({ ...form, supplierName: e.target.value })}
-                    className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-sm"
-                  />
-                )}
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Supplier (Type to search by Name or ID) *
+                </label>
+                <input
+                  required
+                  list="po-supplier-catalog"
+                  placeholder="Type supplier name or ID..."
+                  value={form.supplierName}
+                  onChange={(e) => handleSupplierInput(e.target.value)}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-sm"
+                />
               </div>
 
               <div>
@@ -960,7 +1012,7 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
         </div>
       )}
 
-      {/* Full Professional A4 Purchase Order Summary */}
+      {/* Full Professional A4 Purchase Order Summary (Payment History Stacked Below Summary) */}
       {printPo && (
         <div
           className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-start justify-center p-4 sm:p-8 overflow-y-auto print-only-container"
@@ -1013,7 +1065,9 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
               <div className="grid grid-cols-2 gap-6">
                 <div className="rounded-xl border border-slate-200 p-4 bg-slate-50/70">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">Vendor / Supplier Details</div>
-                  <div className="text-sm font-bold text-slate-900">{printPo.supplierName}</div>
+                  <div className="text-sm font-bold text-slate-900">
+                    {printPo.supplierCode ? `[${printPo.supplierCode}] ` : ''}{printPo.supplierName}
+                  </div>
                   {printSupplier?.address && <div className="text-xs text-slate-600 mt-1">{printSupplier.address}</div>}
                   {printSupplier?.gstNo && <div className="text-xs text-slate-700 font-mono mt-1">GSTIN: {printSupplier.gstNo}</div>}
                   {printSupplier?.email && <div className="text-xs text-slate-600 mt-0.5">Email: {printSupplier.email}</div>}
@@ -1036,7 +1090,7 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
                   <div className="flex justify-between"><span className="text-slate-500">Official Portal Sent:</span><strong className={printPo.sentOnPortal ? 'text-emerald-700' : 'text-slate-600'}>{printPo.sentOnPortal ? 'Yes (Verified)' : 'Pending'}</strong></div>
                   <div className="flex justify-between"><span className="text-slate-500">Payment Terms:</span><strong className="text-slate-900">{printSupplier?.terms || 'Standard'}</strong></div>
                   {printPo.notes && (
-                    <div className="pt-1.5 border-t border-slate-200 text-slate-700">
+                    <div className="pt-1.5 border-t border-slate-200 text-slate-700 break-words">
                       <span className="text-slate-500">Notes:</span> {printPo.notes}
                     </div>
                   )}
@@ -1081,37 +1135,10 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
                 </tbody>
               </table>
 
-              {/* Financial Summary + Payment History */}
-              <div className="grid grid-cols-12 gap-6 items-start">
-                <div className="col-span-7 space-y-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Payment History</div>
-                  {Array.isArray(printPo.payments) && printPo.payments.length > 0 ? (
-                    <table className="w-full text-xs border border-slate-200 border-collapse">
-                      <thead>
-                        <tr className="bg-slate-100 text-slate-600 text-left">
-                          <th className="py-1.5 px-2 border border-slate-200">Date</th>
-                          <th className="py-1.5 px-2 border border-slate-200">Mode</th>
-                          <th className="py-1.5 px-2 border border-slate-200">Note</th>
-                          <th className="py-1.5 px-2 border border-slate-200 text-right">Amount</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {printPo.payments.map((pay, i) => (
-                          <tr key={i}>
-                            <td className="py-1.5 px-2 border border-slate-200">{pay.date || '—'}</td>
-                            <td className="py-1.5 px-2 border border-slate-200">{pay.mode || 'Payment'}</td>
-                            <td className="py-1.5 px-2 border border-slate-200">{pay.note || '—'}</td>
-                            <td className="py-1.5 px-2 border border-slate-200 text-right font-semibold tabular-nums">₹{Number(pay.amount || 0).toLocaleString('en-IN')}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  ) : (
-                    <p className="text-xs text-slate-500 italic">No advance or partial payments recorded yet.</p>
-                  )}
-                </div>
-
-                <div className="col-span-5 rounded-xl border border-slate-300 p-4 bg-slate-50 space-y-2 text-xs tabular-nums">
+              {/* Payment Summary (Right-Aligned Box) */}
+              <div className="flex justify-end">
+                <div className="w-full sm:w-80 rounded-xl border border-slate-300 p-4 bg-slate-50 space-y-2 text-xs tabular-nums">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">Payment Summary</div>
                   <div className="flex justify-between"><span className="text-slate-600">Taxable Subtotal:</span><span className="font-medium">₹{printBreakdown.subtotal.toLocaleString('en-IN')}</span></div>
                   <div className="flex justify-between"><span className="text-slate-600">Development Charges:</span><span className="font-medium">₹{printBreakdown.devTotal.toLocaleString('en-IN')}</span></div>
                   <div className="flex justify-between"><span className="text-slate-600">Total GST:</span><span className="font-medium">₹{printBreakdown.gstTotal.toLocaleString('en-IN')}</span></div>
@@ -1125,6 +1152,35 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
                     <span>₹{Math.max(0, printBreakdown.total - printPaid).toLocaleString('en-IN')}</span>
                   </div>
                 </div>
+              </div>
+
+              {/* Full-Width Advance / Partial Payment History (Below Payment Summary so long notes never overlap) */}
+              <div className="space-y-2 pt-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Advance & Partial Payment History</div>
+                {Array.isArray(printPo.payments) && printPo.payments.length > 0 ? (
+                  <table className="w-full text-xs border border-slate-200 border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-600 text-left">
+                        <th className="py-2 px-2.5 border border-slate-200 w-28">Date</th>
+                        <th className="py-2 px-2.5 border border-slate-200 w-32">Mode</th>
+                        <th className="py-2 px-2.5 border border-slate-200">Payment Notes / Reference</th>
+                        <th className="py-2 px-2.5 border border-slate-200 text-right w-28">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {printPo.payments.map((pay, i) => (
+                        <tr key={i}>
+                          <td className="py-2 px-2.5 border border-slate-200 align-top whitespace-nowrap">{pay.date || '—'}</td>
+                          <td className="py-2 px-2.5 border border-slate-200 align-top whitespace-nowrap">{pay.mode || 'Payment'}</td>
+                          <td className="py-2 px-2.5 border border-slate-200 align-top whitespace-pre-wrap break-words">{pay.note || '—'}</td>
+                          <td className="py-2 px-2.5 border border-slate-200 align-top text-right font-semibold tabular-nums whitespace-nowrap">₹{Number(pay.amount || 0).toLocaleString('en-IN')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p className="text-xs text-slate-500 italic">No advance or partial payments recorded yet.</p>
+                )}
               </div>
             </div>
 
