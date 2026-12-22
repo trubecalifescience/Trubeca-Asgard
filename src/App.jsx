@@ -51,7 +51,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <img
-              src={companyId === 'asgard' ? '/asgard-logo.png' : '/trubeca-logo.png'}
+              src={companyId === 'asgard' ? '/logo-asgrad.png' : '/logo-trubeca.png'}
               alt={companyId === 'asgard' ? 'Asgard Labs' : 'Trubeca Life Sciences'}
               className="w-8 h-8 rounded-lg object-contain bg-white p-0.5"
             />
