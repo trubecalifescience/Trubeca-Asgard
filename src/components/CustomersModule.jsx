@@ -15,6 +15,7 @@ import {
   Mail,
   Percent,
   Phone,
+  StickyNote,
 } from 'lucide-react';
 import { db } from '../firebase';
 import { DOC_TYPES, uploadCustomerDoc, deleteCustomerDoc } from '../services/customerDocs';
@@ -34,6 +35,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({
+    customerCode: '',
     name: '',
     email: '',
     city: '',
@@ -43,6 +45,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
     fssaiNo: '',
     panNo: '',
     aadhaarNo: '',
+    notes: '',
     contacts: [emptyContact()],
   });
   const [uploading, setUploading] = useState('');
@@ -54,9 +57,22 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
     });
   }, [activeCompany]);
 
+  const generateCustomerCode = () => {
+    const prefix = activeCompany === 'asgard' ? 'ASG-CUST' : 'TRB-CUST';
+    const existingNums = customers
+      .map((c) => {
+        const m = String(c.customerCode || '').match(/(\d+)$/);
+        return m ? parseInt(m[1], 10) : 0;
+      })
+      .filter((n) => !Number.isNaN(n));
+    const nextNum = Math.max(customers.length, ...existingNums, 0) + 1;
+    return `${prefix}-${String(nextNum).padStart(3, '0')}`;
+  };
+
   const openNew = () => {
     setEditingId(null);
     setForm({
+      customerCode: generateCustomerCode(),
       name: '',
       email: '',
       city: '',
@@ -66,6 +82,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
       fssaiNo: '',
       panNo: '',
       aadhaarNo: '',
+      notes: '',
       contacts: [emptyContact()],
     });
     setModalOpen(true);
@@ -74,6 +91,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
   const openEdit = (c) => {
     setEditingId(c.id);
     setForm({
+      customerCode: c.customerCode || generateCustomerCode(),
       name: c.name || '',
       email: c.email || '',
       city: c.city || '',
@@ -83,6 +101,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
       fssaiNo: c.fssaiNo || '',
       panNo: c.panNo || '',
       aadhaarNo: c.aadhaarNo || '',
+      notes: c.notes || '',
       contacts: normalizeContacts(c),
     });
     setModalOpen(true);
@@ -100,6 +119,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
     const cleanedContacts = form.contacts.filter((c) => c.label.trim() || c.phone.trim());
     const primary = cleanedContacts[0] || { label: '', phone: '' };
     const payload = {
+      customerCode: form.customerCode.trim() || generateCustomerCode(),
       name: form.name.trim(),
       email: form.email.trim(),
       city: form.city.trim(),
@@ -109,6 +129,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
       fssaiNo: form.fssaiNo.trim(),
       panNo: form.panNo.trim().toUpperCase(),
       aadhaarNo: form.aadhaarNo.trim(),
+      notes: form.notes.trim(),
       contacts: cleanedContacts,
       contact: primary.label,
       phone: primary.phone,
@@ -164,7 +185,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
     const contactText = normalizeContacts(c)
       .map((x) => `${x.label} ${x.phone}`)
       .join(' ');
-    return `${c.name || ''} ${c.email || ''} ${contactText} ${c.city || ''} ${c.gstNo || ''} ${c.panNo || ''}`
+    return `${c.customerCode || ''} ${c.name || ''} ${c.email || ''} ${contactText} ${c.city || ''} ${c.gstNo || ''} ${c.panNo || ''} ${c.notes || ''}`
       .toLowerCase()
       .includes(search.toLowerCase());
   });
@@ -205,7 +226,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search customer, email, GST, PAN..."
+            placeholder="Search ID, customer, email, GST, notes..."
             className="w-full rounded-2xl bg-slate-900/90 border border-white/10 pl-10 pr-4 py-2.5 text-sm focus:border-emerald-500 outline-none"
           />
         </div>
@@ -223,7 +244,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-950/60 text-slate-400 text-[11px] uppercase tracking-wider border-b border-white/5">
             <tr>
-              <th className="px-4 py-3.5">Customer & IDs</th>
+              <th className="px-4 py-3.5">Customer, Unique ID & Notes</th>
               <th className="px-4 py-3.5">Contacts & Email</th>
               <th className="px-3 py-3.5 text-center">Disc %</th>
               {DOC_TYPES.map((d) => (
@@ -235,11 +256,17 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
           <tbody className="divide-y divide-white/5">
             {filtered.map((c) => {
               const contactList = normalizeContacts(c).filter((x) => x.label || x.phone);
+              const displayId = c.customerCode || `ID-${c.id.slice(0, 6).toUpperCase()}`;
               return (
                 <tr key={c.id} className="hover:bg-white/[0.03] transition">
-                  <td className="px-4 py-3">
-                    <div className="font-semibold text-white">{c.name}</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
+                  <td className="px-4 py-3 max-w-md">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                        {displayId}
+                      </span>
+                      <span className="font-semibold text-white">{c.name}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
                       {c.city && <span>{c.city}</span>}
                       {c.gstNo && <span className="font-mono text-slate-300">GST: {c.gstNo}</span>}
                       {c.dlNo && <span className="font-mono">DL: {c.dlNo}</span>}
@@ -247,6 +274,12 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
                       {c.panNo && <span className="font-mono text-sky-300">PAN: {c.panNo}</span>}
                       {c.aadhaarNo && <span className="font-mono text-purple-300">Aadhaar: {c.aadhaarNo}</span>}
                     </div>
+                    {c.notes && (
+                      <div className="mt-1.5 text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1 flex items-start gap-1.5">
+                        <StickyNote className="w-3 h-3 text-amber-400 shrink-0 mt-0.5" />
+                        <span className="whitespace-pre-wrap break-words">{c.notes}</span>
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-xs space-y-1">
                     {contactList.length > 0 ? (
@@ -350,7 +383,25 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input required placeholder="Party / Company Name *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sm:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Unique Customer ID</label>
+                <input
+                  required
+                  value={form.customerCode}
+                  onChange={(e) => setForm({ ...form, customerCode: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono text-emerald-300"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Party / Company Name *</label>
+                <input
+                  required
+                  placeholder="Party / Company Name *"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm"
+                />
+              </div>
               <div className="relative">
                 <Mail className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-3.5" />
                 <input type="email" placeholder="Customer Email ID" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full rounded-xl bg-slate-950 border border-white/10 pl-9 pr-3.5 py-2.5 text-sm" />
@@ -365,6 +416,16 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
               <input placeholder="FSSAI License No." value={form.fssaiNo} onChange={(e) => setForm({ ...form, fssaiNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono" />
               <input placeholder="PAN Card Number (e.g. ABCDE1234F)" value={form.panNo} onChange={(e) => setForm({ ...form, panNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono uppercase" />
               <input placeholder="Aadhaar Number" value={form.aadhaarNo} onChange={(e) => setForm({ ...form, aadhaarNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono" />
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] text-slate-400 mb-1">Customer Notes</label>
+                <textarea
+                  rows={3}
+                  placeholder="Special credit terms, transport preference, remarks..."
+                  value={form.notes}
+                  onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm focus:border-emerald-500 outline-none"
+                />
+              </div>
             </div>
 
             <div className="space-y-2 border-t border-white/10 pt-3">
