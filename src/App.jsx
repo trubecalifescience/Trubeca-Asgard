@@ -14,11 +14,29 @@ export default function App() {
   const [companyId, setCompanyId] = useState('trubeca');
   const [tab, setTab] = useState('customers');
 
+  const canSwitchCompany = isMaster || profile?.companyScope === 'both';
+  const showCustomers = isMaster || Boolean(profile?.modules?.customers);
+  const showPurchaseOrders = isMaster || Boolean(profile?.modules?.purchaseOrders);
+  const showSuppliers = isMaster || Boolean(profile?.modules?.suppliers);
+
   useEffect(() => {
     if (!profile) return;
     if (profile.companyScope === 'asgard') setCompanyId('asgard');
     else if (profile.companyScope === 'trubeca') setCompanyId('trubeca');
   }, [profile]);
+
+  useEffect(() => {
+    if (!profile || isMaster) return;
+    if (tab === 'customers' && !showCustomers) {
+      setTab(showSuppliers ? 'suppliers' : showPurchaseOrders ? 'pos' : 'customers');
+    } else if (tab === 'pos' && !showPurchaseOrders) {
+      setTab(showCustomers ? 'customers' : 'suppliers');
+    } else if (tab === 'suppliers' && !showSuppliers) {
+      setTab(showCustomers ? 'customers' : 'pos');
+    } else if (tab === 'team') {
+      setTab(showCustomers ? 'customers' : 'suppliers');
+    }
+  }, [profile, isMaster, showCustomers, showPurchaseOrders, showSuppliers, tab]);
 
   if (loading) {
     return (
@@ -31,19 +49,6 @@ export default function App() {
   if (!user || !profile) {
     return <LoginGate deniedReason={deniedReason} />;
   }
-
-  const canSwitchCompany = isMaster || profile.companyScope === 'both';
-  const showCustomers = isMaster || Boolean(profile.modules?.customers);
-  const showPurchaseOrders = isMaster || Boolean(profile.modules?.purchaseOrders);
-  const showSuppliers = isMaster || Boolean(profile.modules?.suppliers);
-
-  useEffect(() => {
-    if (isMaster) return;
-    if (tab === 'customers' && !showCustomers) setTab('team');
-    if (tab === 'pos' && !showPurchaseOrders) setTab('customers');
-    if (tab === 'suppliers' && !showSuppliers) setTab('customers');
-    if (tab === 'team') setTab('customers');
-  }, [isMaster, showCustomers, showPurchaseOrders, showSuppliers, tab]);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
