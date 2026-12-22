@@ -61,8 +61,9 @@ const emptyItem = () => ({
   qtyOrdered: '',
   qtyDelivered: '0',
   rate: '',
-  devCharge: '0',
   gstRate: 12,
+  devCharge: '0',
+  devGstRate: 18,
   shipped: false,
 });
 
@@ -73,11 +74,11 @@ function calcItemsBreakdown(items) {
   (items || []).forEach((it) => {
     const base = Number(it.qtyOrdered || 0) * Number(it.rate || 0);
     const dev = Number(it.devCharge || 0);
-    const taxable = base + dev;
-    const gstPct = Number(it.gstRate ?? 0);
+    const medGstPct = Number(it.gstRate ?? 0);
+    const devGstPct = Number(it.devGstRate ?? it.gstRate ?? 0);
     subtotal += base;
     devTotal += dev;
-    gstTotal += (taxable * gstPct) / 100;
+    gstTotal += (base * medGstPct) / 100 + (dev * devGstPct) / 100;
   });
   return {
     subtotal,
@@ -211,6 +212,7 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
             rate: it.rate ?? '',
             devCharge: it.devCharge ?? '0',
             gstRate: it.gstRate ?? 12,
+            devGstRate: it.devGstRate ?? it.gstRate ?? 18,
             shipped: Boolean(it.shipped),
           }))
         : [
@@ -221,6 +223,7 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
               rate: po.rate || '',
               devCharge: po.devCharge || '0',
               gstRate: po.gstRate ?? 12,
+              devGstRate: po.devGstRate ?? po.gstRate ?? 18,
               shipped: Boolean(po.shipped),
             },
           ];
@@ -311,6 +314,7 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
       rate: Number(it.rate || 0),
       devCharge: Number(it.devCharge || 0),
       gstRate: Number(it.gstRate ?? 0),
+      devGstRate: Number(it.devGstRate ?? 0),
       shipped: Boolean(it.shipped),
     }));
     const { subtotal, devTotal, gstTotal, total: totalAmount } = calcItemsBreakdown(cleanedItems);
@@ -775,12 +779,12 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
 
               <div className="hidden sm:grid grid-cols-12 gap-2 text-[11px] text-slate-500 px-2">
                 <span className="col-span-3">Medicine</span>
-                <span className="col-span-1">Ord</span>
-                <span className="col-span-1">Del</span>
+                <span className="col-span-1">Ord / Del</span>
                 <span className="col-span-2">Rate (₹)</span>
-                <span className="col-span-1">Dev ₹</span>
-                <span className="col-span-2">GST %</span>
-                <span className="col-span-2 text-right">Ship / Remove</span>
+                <span className="col-span-1">Med GST</span>
+                <span className="col-span-2">Dev (₹)</span>
+                <span className="col-span-1">Dev GST</span>
+                <span className="col-span-2 text-right">Ship / Del</span>
               </div>
 
               {form.items.map((it, idx) => (
@@ -793,21 +797,25 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
                     onChange={(e) => updateItem(idx, 'medicine', e.target.value)}
                     className="col-span-12 sm:col-span-3 rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs"
                   />
-                  <input
-                    type="number"
-                    required
-                    placeholder="Ord"
-                    value={it.qtyOrdered}
-                    onChange={(e) => updateItem(idx, 'qtyOrdered', e.target.value)}
-                    className="col-span-4 sm:col-span-1 rounded-xl bg-slate-900 border border-white/10 px-2 py-2 text-xs tabular-nums"
-                  />
-                  <input
-                    type="number"
-                    placeholder="Del"
-                    value={it.qtyDelivered}
-                    onChange={(e) => updateItem(idx, 'qtyDelivered', e.target.value)}
-                    className="col-span-4 sm:col-span-1 rounded-xl bg-slate-900 border border-white/10 px-2 py-2 text-xs tabular-nums"
-                  />
+                  <div className="col-span-4 sm:col-span-1 flex gap-1">
+                    <input
+                      type="number"
+                      required
+                      placeholder="Ord"
+                      title="Qty Ordered"
+                      value={it.qtyOrdered}
+                      onChange={(e) => updateItem(idx, 'qtyOrdered', e.target.value)}
+                      className="w-1/2 rounded-xl bg-slate-900 border border-white/10 px-1.5 py-2 text-xs tabular-nums"
+                    />
+                    <input
+                      type="number"
+                      placeholder="Del"
+                      title="Qty Delivered"
+                      value={it.qtyDelivered}
+                      onChange={(e) => updateItem(idx, 'qtyDelivered', e.target.value)}
+                      className="w-1/2 rounded-xl bg-slate-900 border border-white/10 px-1.5 py-2 text-xs tabular-nums"
+                    />
+                  </div>
                   <input
                     type="number"
                     step="any"
@@ -816,21 +824,32 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
                     onChange={(e) => updateItem(idx, 'rate', e.target.value)}
                     className="col-span-4 sm:col-span-2 rounded-xl bg-slate-900 border border-white/10 px-2.5 py-2 text-xs tabular-nums"
                   />
+                  <select
+                    value={it.gstRate ?? 12}
+                    onChange={(e) => updateItem(idx, 'gstRate', Number(e.target.value))}
+                    title="Medicine GST %"
+                    className="col-span-4 sm:col-span-1 rounded-xl bg-slate-900 border border-white/10 px-1.5 py-2 text-xs tabular-nums"
+                  >
+                    {GST_SLABS.map((g) => (
+                      <option key={g} value={g}>{g}%</option>
+                    ))}
+                  </select>
                   <input
                     type="number"
                     step="any"
                     placeholder="Dev ₹"
                     value={it.devCharge}
                     onChange={(e) => updateItem(idx, 'devCharge', e.target.value)}
-                    className="col-span-4 sm:col-span-1 rounded-xl bg-slate-900 border border-white/10 px-2 py-2 text-xs tabular-nums"
+                    className="col-span-4 sm:col-span-2 rounded-xl bg-slate-900 border border-white/10 px-2.5 py-2 text-xs tabular-nums"
                   />
                   <select
-                    value={it.gstRate ?? 12}
-                    onChange={(e) => updateItem(idx, 'gstRate', Number(e.target.value))}
-                    className="col-span-4 sm:col-span-2 rounded-xl bg-slate-900 border border-white/10 px-2 py-2 text-xs tabular-nums"
+                    value={it.devGstRate ?? 18}
+                    onChange={(e) => updateItem(idx, 'devGstRate', Number(e.target.value))}
+                    title="Dev Charge GST %"
+                    className="col-span-4 sm:col-span-1 rounded-xl bg-slate-900 border border-white/10 px-1.5 py-2 text-xs tabular-nums"
                   >
                     {GST_SLABS.map((g) => (
-                      <option key={g} value={g}>{g}% GST</option>
+                      <option key={g} value={g}>{g}%</option>
                     ))}
                   </select>
                   <div className="col-span-4 sm:col-span-2 flex items-center justify-end gap-1.5">
@@ -1042,8 +1061,9 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
                   {(printPo.items || []).map((it, idx) => {
                     const base = Number(it.qtyOrdered || 0) * Number(it.rate || 0);
                     const dev = Number(it.devCharge || 0);
-                    const gstPct = Number(it.gstRate ?? 0);
-                    const gstAmt = ((base + dev) * gstPct) / 100;
+                    const medGstPct = Number(it.gstRate ?? 0);
+                    const devGstPct = Number(it.devGstRate ?? it.gstRate ?? 0);
+                    const gstAmt = (base * medGstPct) / 100 + (dev * devGstPct) / 100;
                     const lineTot = base + dev + gstAmt;
                     return (
                       <tr key={idx} className={idx % 2 === 1 ? 'bg-slate-50' : 'bg-white'}>
@@ -1053,7 +1073,7 @@ export default function PurchaseOrdersModule({ companyId, isMaster, notify }) {
                         <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">{it.qtyDelivered || 0}</td>
                         <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">₹{Number(it.rate || 0).toLocaleString('en-IN')}</td>
                         <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">₹{dev.toLocaleString('en-IN')}</td>
-                        <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">{gstPct}%</td>
+                        <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">{medGstPct}%{dev > 0 ? ` / ${devGstPct}%` : ''}</td>
                         <td className="py-2.5 px-2.5 border border-slate-200 text-right font-bold tabular-nums">₹{lineTot.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</td>
                       </tr>
                     );
