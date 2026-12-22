@@ -1,6 +1,21 @@
 import { useEffect, useState } from 'react';
 import { addDoc, collection, deleteDoc, doc, onSnapshot, updateDoc } from 'firebase/firestore';
-import { Plus, Trash2, Pencil, Phone, Mail, Building2, Search, X, User, MapPin } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  Pencil,
+  Phone,
+  Mail,
+  Building2,
+  Search,
+  X,
+  User,
+  MapPin,
+  Package,
+  FilePlus2,
+  History,
+  Pill,
+} from 'lucide-react';
 import { db } from '../firebase';
 
 const emptyContact = () => ({ label: '', phone: '' });
@@ -11,14 +26,40 @@ function normalizeContacts(s) {
   return [emptyContact()];
 }
 
-export default function SuppliersModule({ companyId, isMaster, notify }) {
+function getPoTotal(p) {
+  if (Array.isArray(p.items) && p.items.length > 0) {
+    return (
+      Math.round(
+        p.items.reduce((s, it) => {
+          const base = Number(it.qtyOrdered || 0) * Number(it.rate || 0);
+          const dev = Number(it.devCharge || 0);
+          const medGst = (base * Number(it.gstRate ?? 0)) / 100;
+          const devGst = (dev * Number(it.devGstRate ?? it.gstRate ?? 0)) / 100;
+          return s + base + dev + medGst + devGst;
+        }, 0) * 100
+      ) / 100
+    );
+  }
+  return Number(p.totalAmount || 0);
+}
+
+function getPoPaid(p) {
+  if (Array.isArray(p.payments) && p.payments.length > 0) {
+    return p.payments.reduce((s, pay) => s + Number(pay.amount || 0), 0);
+  }
+  return Number(p.advancePaid || 0);
+}
+
+export default function SuppliersModule({ companyId, isMaster, notify, onCreatePo }) {
   const activeCompany = companyId === 'both' ? 'trubeca' : companyId;
   const [suppliers, setSuppliers] = useState([]);
   const [pos, setPos] = useState([]);
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [selectedSupplier, setSelectedSupplier] = useState(null);
   const [form, setForm] = useState({
+    supplierCode: '',
     name: '',
     email: '',
     address: '',
@@ -32,7 +73,9 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
       setSuppliers(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
     const u2 = onSnapshot(collection(db, 'companies', activeCompany, 'purchaseOrders'), (snap) => {
-      setPos(snap.docs.map((d) => d.data()));
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      setPos(list);
     });
     return () => {
       u1();
@@ -40,15 +83,37 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
     };
   }, [activeCompany]);
 
+  const generateSupplierCode = () => {
+    const prefix = activeCompany === 'asgard' ? 'ASG-SUP' : 'TRB-SUP';
+    const existingNums = suppliers
+      .map((s) => {
+        const m = String(s.supplierCode || '').match(/(\d+)$/);
+        return m ? parseInt(m[1], 10) : 0;
+      })
+      .filter((n) => !Number.isNaN(n));
+    const nextNum = Math.max(suppliers.length, ...existingNums, 0) + 1;
+    return `${prefix}-${String(nextNum).padStart(3, '0')}`;
+  };
+
   const openNew = () => {
     setEditingId(null);
-    setForm({ name: '', email: '', address: '', gstNo: '', terms: '', contacts: [emptyContact()] });
+    setForm({
+      supplierCode: generateSupplierCode(),
+      name: '',
+      email: '',
+      address: '',
+      gstNo: '',
+      terms: '',
+      contacts: [emptyContact()],
+    });
     setModalOpen(true);
   };
 
-  const openEdit = (s) => {
+  const openEdit = (s, e) => {
+    e?.stopPropagation();
     setEditingId(s.id);
     setForm({
+      supplierCode: s.supplierCode || generateSupplierCode(),
       name: s.name || '',
       email: s.email || '',
       address: s.address || '',
@@ -71,6 +136,7 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
     const cleanedContacts = form.contacts.filter((c) => c.label.trim() || c.phone.trim());
     const primary = cleanedContacts[0] || { label: '', phone: '' };
     const payload = {
+      supplierCode: form.supplierCode.trim() || generateSupplierCode(),
       name: form.name.trim(),
       email: form.email.trim(),
       address: form.address.trim(),
@@ -95,30 +161,54 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
     setModalOpen(false);
   };
 
-  const getStats = (name) => {
-    const matching = pos.filter((p) => (p.supplierName || '').trim().toLowerCase() === (name || '').trim().toLowerCase());
-    const total = matching.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
-    return { count: matching.length, total };
+  const getSupplierPos = (supplier) => {
+    const targetName = (supplier.name || '').trim().toLowerCase();
+    return pos.filter(
+      (p) =>
+        (p.supplierId && p.supplierId === supplier.id) ||
+        (p.supplierCode && supplier.supplierCode && p.supplierCode === supplier.supplierCode) ||
+        (p.supplierName || '').trim().toLowerCase() === targetName
+    );
+  };
+
+  const getStats = (supplier) => {
+    const matching = getSupplierPos(supplier);
+    const total = matching.reduce((s, p) => s + getPoTotal(p), 0);
+    const paid = matching.reduce((s, p) => s + getPoPaid(p), 0);
+    return { count: matching.length, total, paid, due: Math.max(0, Math.round((total - paid) * 100) / 100), pos: matching };
   };
 
   const filtered = suppliers.filter((s) => {
     const contactText = normalizeContacts(s)
       .map((c) => `${c.label} ${c.phone}`)
       .join(' ');
-    return `${s.name || ''} ${contactText} ${s.gstNo || ''} ${s.email || ''}`
+    return `${s.supplierCode || ''} ${s.name || ''} ${contactText} ${s.gstNo || ''} ${s.email || ''}`
       .toLowerCase()
       .includes(search.toLowerCase());
   });
 
+  const detailStats = selectedSupplier ? getStats(selectedSupplier) : null;
+  const detailItems = selectedSupplier
+    ? detailStats.pos.flatMap((p) => {
+        const items = Array.isArray(p.items) && p.items.length > 0 ? p.items : p.medicine ? [{ medicine: p.medicine, qtyOrdered: p.qtyOrdered, rate: p.rate, devCharge: p.devCharge, gstRate: p.gstRate }] : [];
+        return items.map((it) => ({
+          poNumber: p.poNumber,
+          orderDate: p.orderDate || p.createdAt?.slice(0, 10) || '—',
+          status: p.status || 'Pending',
+          ...it,
+        }));
+      })
+    : [];
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative w-full sm:w-80">
+        <div className="relative w-full sm:w-96">
           <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search suppliers, contact person, phone..."
+            placeholder="Search by Unique ID, supplier name, phone, GST..."
             className="w-full rounded-2xl bg-slate-900/90 border border-white/10 pl-10 pr-4 py-2.5 text-sm focus:border-emerald-500 outline-none"
           />
         </div>
@@ -134,10 +224,15 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filtered.map((s) => {
-          const st = getStats(s.name);
+          const st = getStats(s);
           const contactList = normalizeContacts(s).filter((c) => c.label || c.phone);
+          const displayId = s.supplierCode || `ID-${s.id.slice(0, 6).toUpperCase()}`;
           return (
-            <div key={s.id} className="glass-card rounded-3xl p-5 flex flex-col justify-between gap-4 hover:border-white/15 transition">
+            <div
+              key={s.id}
+              onClick={() => setSelectedSupplier(s)}
+              className="glass-card rounded-3xl p-5 flex flex-col justify-between gap-4 hover:border-emerald-500/40 cursor-pointer transition group"
+            >
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -145,7 +240,12 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
                       <Building2 className="w-4 h-4 text-emerald-400" />
                     </div>
                     <div className="min-w-0">
-                      <h3 className="font-bold text-white text-sm truncate">{s.name}</h3>
+                      <span className="font-mono text-[10px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded-md">
+                        {displayId}
+                      </span>
+                      <h3 className="font-bold text-white text-sm truncate mt-1 group-hover:text-emerald-300 transition">
+                        {s.name}
+                      </h3>
                       {s.address && (
                         <div className="text-[11px] text-slate-400 flex items-center gap-1 truncate mt-0.5">
                           <MapPin className="w-3 h-3 shrink-0" /> {s.address}
@@ -154,18 +254,20 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
                     </div>
                   </div>
                   {isMaster && (
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button onClick={() => openEdit(s)} className="p-1.5 rounded-lg hover:bg-sky-500/20 text-sky-400">
+                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <button onClick={(e) => openEdit(s, e)} className="p-1.5 rounded-lg hover:bg-sky-500/20 text-sky-400" title="Edit supplier">
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
-                        onClick={async () => {
+                        onClick={async (e) => {
+                          e.stopPropagation();
                           if (confirm(`Delete supplier ${s.name}?`)) {
                             await deleteDoc(doc(db, 'companies', activeCompany, 'suppliers', s.id));
                             notify?.('Supplier removed');
                           }
                         }}
                         className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400"
+                        title="Delete supplier"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -173,7 +275,6 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
                   )}
                 </div>
 
-                {/* Multiple Contacts */}
                 <div className="mt-4 space-y-1.5">
                   {contactList.map((c, idx) => (
                     <div key={idx} className="flex items-center justify-between text-xs bg-slate-950/60 border border-white/5 rounded-xl px-3 py-1.5">
@@ -195,7 +296,7 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-white/5 space-y-2">
+              <div className="pt-3 border-t border-white/5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-400">{st.count} Purchase Orders</span>
                   <span className="font-semibold text-emerald-400 tabular-nums">₹{st.total.toLocaleString('en-IN')}</span>
@@ -204,17 +305,188 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
                   <span className="font-mono">{s.gstNo ? `GST: ${s.gstNo}` : 'No GST'}</span>
                   <span className="bg-white/5 text-slate-300 px-2 py-0.5 rounded-full">{s.terms || 'Standard'}</span>
                 </div>
+                {isMaster && onCreatePo && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCreatePo(s);
+                    }}
+                    className="w-full mt-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 py-2 text-xs font-semibold transition"
+                  >
+                    <FilePlus2 className="w-3.5 h-3.5" /> Create PO for this Supplier
+                  </button>
+                )}
               </div>
             </div>
           );
         })}
         {filtered.length === 0 && (
           <div className="col-span-full glass-card rounded-3xl text-center text-slate-500 py-12 text-xs">
-            No suppliers added yet. Add suppliers here and they will automatically populate your PO supplier dropdown.
+            No suppliers found. Add suppliers here and click any card to view full order history or create a PO.
           </div>
         )}
       </div>
 
+      {/* Supplier Detail & Order History Modal */}
+      {selectedSupplier && detailStats && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setSelectedSupplier(null)}
+        >
+          <div
+            className="w-full max-w-5xl glass-card rounded-3xl p-6 space-y-5 max-h-[92vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30 px-2.5 py-0.5 rounded-lg">
+                    {selectedSupplier.supplierCode || `ID-${selectedSupplier.id.slice(0, 6).toUpperCase()}`}
+                  </span>
+                  <h3 className="text-xl font-bold text-white">{selectedSupplier.name}</h3>
+                </div>
+                <div className="text-xs text-slate-400 mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
+                  {selectedSupplier.gstNo && <span className="font-mono text-slate-300">GSTIN: {selectedSupplier.gstNo}</span>}
+                  {selectedSupplier.email && <span>{selectedSupplier.email}</span>}
+                  {selectedSupplier.terms && <span>Terms: {selectedSupplier.terms}</span>}
+                  {selectedSupplier.address && <span>{selectedSupplier.address}</span>}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {isMaster && onCreatePo && (
+                  <button
+                    onClick={() => {
+                      const sup = selectedSupplier;
+                      setSelectedSupplier(null);
+                      onCreatePo(sup);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white"
+                  >
+                    <FilePlus2 className="w-4 h-4" /> Create PO
+                  </button>
+                )}
+                <button onClick={() => setSelectedSupplier(null)} className="p-2 rounded-xl hover:bg-white/10 text-slate-400">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Summary KPIs */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-2xl bg-slate-950/80 border border-white/10 p-3.5">
+                <div className="text-[11px] text-slate-400">Total Orders</div>
+                <div className="text-lg font-bold text-white mt-0.5 tabular-nums">{detailStats.count}</div>
+              </div>
+              <div className="rounded-2xl bg-slate-950/80 border border-white/10 p-3.5">
+                <div className="text-[11px] text-slate-400">Total Ordered Value</div>
+                <div className="text-lg font-bold text-emerald-400 mt-0.5 tabular-nums">₹{detailStats.total.toLocaleString('en-IN')}</div>
+              </div>
+              <div className="rounded-2xl bg-slate-950/80 border border-white/10 p-3.5">
+                <div className="text-[11px] text-slate-400">Total Paid</div>
+                <div className="text-lg font-bold text-sky-300 mt-0.5 tabular-nums">₹{detailStats.paid.toLocaleString('en-IN')}</div>
+              </div>
+              <div className="rounded-2xl bg-slate-950/80 border border-amber-500/20 p-3.5">
+                <div className="text-[11px] text-amber-300">Balance Due</div>
+                <div className="text-lg font-bold text-amber-300 mt-0.5 tabular-nums">₹{detailStats.due.toLocaleString('en-IN')}</div>
+              </div>
+            </div>
+
+            {/* Contacts */}
+            <div className="flex flex-wrap gap-2">
+              {normalizeContacts(selectedSupplier)
+                .filter((c) => c.label || c.phone)
+                .map((c, i) => (
+                  <span key={i} className="inline-flex items-center gap-1.5 text-xs bg-slate-950/70 border border-white/10 px-3 py-1.5 rounded-xl">
+                    <User className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="text-slate-300">{c.label || 'Contact'}:</span>
+                    <span className="font-mono text-white">{c.phone || '—'}</span>
+                  </span>
+                ))}
+            </div>
+
+            {/* PO Order History */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                <History className="w-4 h-4 text-sky-400" /> Purchase Order History ({detailStats.pos.length})
+              </h4>
+              <div className="rounded-2xl border border-white/10 overflow-x-auto bg-slate-950/60">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-900/90 text-slate-400 uppercase text-[10px]">
+                    <tr>
+                      <th className="px-3 py-2.5">PO #</th>
+                      <th className="px-3 py-2.5">Order Date</th>
+                      <th className="px-3 py-2.5">Status</th>
+                      <th className="px-3 py-2.5 text-right">Total</th>
+                      <th className="px-3 py-2.5 text-right">Paid</th>
+                      <th className="px-3 py-2.5 text-right">Due</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {detailStats.pos.map((p) => {
+                      const tot = getPoTotal(p);
+                      const pd = getPoPaid(p);
+                      return (
+                        <tr key={p.id}>
+                          <td className="px-3 py-2 font-mono font-semibold text-emerald-300">{p.poNumber}</td>
+                          <td className="px-3 py-2 text-slate-300">{p.orderDate || p.createdAt?.slice(0, 10) || '—'}</td>
+                          <td className="px-3 py-2 text-slate-200">{p.status || 'Pending'}</td>
+                          <td className="px-3 py-2 text-right font-semibold text-white tabular-nums">₹{tot.toLocaleString('en-IN')}</td>
+                          <td className="px-3 py-2 text-right text-sky-300 tabular-nums">₹{pd.toLocaleString('en-IN')}</td>
+                          <td className="px-3 py-2 text-right text-amber-300 tabular-nums">₹{Math.max(0, tot - pd).toLocaleString('en-IN')}</td>
+                        </tr>
+                      );
+                    })}
+                    {detailStats.pos.length === 0 && (
+                      <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-500">No purchase orders placed with this supplier yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Itemized Medicine & Rate History */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                <Pill className="w-4 h-4 text-emerald-400" /> Medicines Ordered & Rate History ({detailItems.length})
+              </h4>
+              <div className="rounded-2xl border border-white/10 overflow-x-auto bg-slate-950/60">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-900/90 text-slate-400 uppercase text-[10px]">
+                    <tr>
+                      <th className="px-3 py-2.5">Medicine</th>
+                      <th className="px-3 py-2.5">PO # & Date</th>
+                      <th className="px-3 py-2.5 text-right">Qty Ord</th>
+                      <th className="px-3 py-2.5 text-right">Rate (₹)</th>
+                      <th className="px-3 py-2.5 text-right">Dev (₹)</th>
+                      <th className="px-3 py-2.5 text-right">GST</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {detailItems.map((it, idx) => (
+                      <tr key={idx}>
+                        <td className="px-3 py-2 font-semibold text-white">{it.medicine}</td>
+                        <td className="px-3 py-2 text-slate-400 font-mono">{it.poNumber} • {it.orderDate}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-slate-200">{it.qtyOrdered || 0}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-emerald-300 font-semibold">₹{Number(it.rate || 0).toLocaleString('en-IN')}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-slate-300">₹{Number(it.devCharge || 0).toLocaleString('en-IN')}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-slate-400">
+                          {it.gstRate ?? 0}%{Number(it.devCharge || 0) > 0 ? ` / ${it.devGstRate ?? it.gstRate ?? 0}%` : ''}
+                        </td>
+                      </tr>
+                    ))}
+                    {detailItems.length === 0 && (
+                      <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-500">No medicine items ordered yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Supplier Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <form onSubmit={handleSave} className="w-full max-w-2xl glass-card rounded-3xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
@@ -226,7 +498,25 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input required placeholder="Supplier / Manufacturer Name *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sm:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Unique Supplier ID</label>
+                <input
+                  required
+                  value={form.supplierCode}
+                  onChange={(e) => setForm({ ...form, supplierCode: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono text-sky-300"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Supplier / Manufacturer Name *</label>
+                <input
+                  required
+                  placeholder="Supplier Name *"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm"
+                />
+              </div>
               <input placeholder="Email ID" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
               <input placeholder="GST Number" value={form.gstNo} onChange={(e) => setForm({ ...form, gstNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono" />
               <input placeholder="Factory / Office Address" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
@@ -235,7 +525,7 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
 
             <div className="space-y-2 border-t border-white/10 pt-3">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-slate-300">Contact Numbers & Designations</label>
+                <label className="text-xs font-semibold text-slate-300">Mobile Numbers & Designations</label>
                 <button
                   type="button"
                   onClick={() => setForm({ ...form, contacts: [...form.contacts, emptyContact()] })}
@@ -253,7 +543,8 @@ export default function SuppliersModule({ companyId, isMaster, notify }) {
                     className="col-span-6 rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs"
                   />
                   <input
-                    placeholder="Phone Number"
+                    type="tel"
+                    placeholder="Mobile Number"
                     value={c.phone}
                     onChange={(e) => updateContact(idx, 'phone', e.target.value)}
                     className="col-span-5 rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs font-mono"
