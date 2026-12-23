@@ -164,7 +164,6 @@ export default function PurchaseOrdersModule({
     return `${prefix}-PO-${yr}-${num}`;
   };
 
-  // Auto-open New PO modal when launched from Suppliers tab
   useEffect(() => {
     if (!preselectedSupplier) return;
     setEditingId(null);
@@ -831,10 +830,10 @@ export default function PurchaseOrdersModule({
 
               <div className="hidden sm:grid grid-cols-12 gap-2 text-[11px] text-slate-500 px-2">
                 <span className="col-span-3">Medicine</span>
-                <span className="col-span-1">Ord / Del</span>
+                <span className="col-span-2">Qty Ordered</span>
                 <span className="col-span-2">Rate (₹)</span>
                 <span className="col-span-1">Med GST</span>
-                <span className="col-span-2">Dev (₹)</span>
+                <span className="col-span-1">Dev (₹)</span>
                 <span className="col-span-1">Dev GST</span>
                 <span className="col-span-2 text-right">Ship / Del</span>
               </div>
@@ -849,32 +848,21 @@ export default function PurchaseOrdersModule({
                     onChange={(e) => updateItem(idx, 'medicine', e.target.value)}
                     className="col-span-12 sm:col-span-3 rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs"
                   />
-                  <div className="col-span-4 sm:col-span-1 flex gap-1">
-                    <input
-                      type="number"
-                      required
-                      placeholder="Ord"
-                      title="Qty Ordered"
-                      value={it.qtyOrdered}
-                      onChange={(e) => updateItem(idx, 'qtyOrdered', e.target.value)}
-                      className="w-1/2 rounded-xl bg-slate-900 border border-white/10 px-1.5 py-2 text-xs tabular-nums"
-                    />
-                    <input
-                      type="number"
-                      placeholder="Del"
-                      title="Qty Delivered"
-                      value={it.qtyDelivered}
-                      onChange={(e) => updateItem(idx, 'qtyDelivered', e.target.value)}
-                      className="w-1/2 rounded-xl bg-slate-900 border border-white/10 px-1.5 py-2 text-xs tabular-nums"
-                    />
-                  </div>
+                  <input
+                    type="number"
+                    required
+                    placeholder="Qty Ordered"
+                    value={it.qtyOrdered}
+                    onChange={(e) => updateItem(idx, 'qtyOrdered', e.target.value)}
+                    className="col-span-6 sm:col-span-2 rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs tabular-nums"
+                  />
                   <input
                     type="number"
                     step="any"
                     placeholder="Rate ₹"
                     value={it.rate}
                     onChange={(e) => updateItem(idx, 'rate', e.target.value)}
-                    className="col-span-4 sm:col-span-2 rounded-xl bg-slate-900 border border-white/10 px-2.5 py-2 text-xs tabular-nums"
+                    className="col-span-6 sm:col-span-2 rounded-xl bg-slate-900 border border-white/10 px-2.5 py-2 text-xs tabular-nums"
                   />
                   <select
                     value={it.gstRate ?? 12}
@@ -892,7 +880,7 @@ export default function PurchaseOrdersModule({
                     placeholder="Dev ₹"
                     value={it.devCharge}
                     onChange={(e) => updateItem(idx, 'devCharge', e.target.value)}
-                    className="col-span-4 sm:col-span-2 rounded-xl bg-slate-900 border border-white/10 px-2.5 py-2 text-xs tabular-nums"
+                    className="col-span-4 sm:col-span-1 rounded-xl bg-slate-900 border border-white/10 px-2 py-2 text-xs tabular-nums"
                   />
                   <select
                     value={it.devGstRate ?? 18}
@@ -904,7 +892,7 @@ export default function PurchaseOrdersModule({
                       <option key={g} value={g}>{g}%</option>
                     ))}
                   </select>
-                  <div className="col-span-4 sm:col-span-2 flex items-center justify-end gap-1.5">
+                  <div className="col-span-12 sm:col-span-2 flex items-center justify-end gap-1.5">
                     <button
                       type="button"
                       onClick={() => updateItem(idx, 'shipped', !it.shipped)}
@@ -1012,7 +1000,7 @@ export default function PurchaseOrdersModule({
         </div>
       )}
 
-      {/* Full Professional A4 Purchase Order Summary (Payment History Stacked Below Summary) */}
+      {/* Full Professional A4 Purchase Order Summary */}
       {printPo && (
         <div
           className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-start justify-center p-4 sm:p-8 overflow-y-auto print-only-container"
@@ -1023,7 +1011,6 @@ export default function PurchaseOrdersModule({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="space-y-6">
-              {/* Top Action Bar (Hidden in Print) */}
               <div className="flex items-center justify-between border-b border-slate-200 pb-3 no-print">
                 <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">A4 Purchase Order Preview</span>
                 <div className="flex items-center gap-2">
@@ -1039,7 +1026,6 @@ export default function PurchaseOrdersModule({
                 </div>
               </div>
 
-              {/* Letterhead */}
               <div className="flex items-start justify-between gap-4 border-b-2 border-slate-900 pb-5">
                 <div className="flex items-center gap-4">
                   <img src={letterhead.logo} alt={letterhead.name} className="w-16 h-16 object-contain" />
@@ -1061,7 +1047,6 @@ export default function PurchaseOrdersModule({
                 </div>
               </div>
 
-              {/* Vendor & Order Info Grid */}
               <div className="grid grid-cols-2 gap-6">
                 <div className="rounded-xl border border-slate-200 p-4 bg-slate-50/70">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">Vendor / Supplier Details</div>
@@ -1097,7 +1082,6 @@ export default function PurchaseOrdersModule({
                 </div>
               </div>
 
-              {/* Itemized Table */}
               <table className="w-full text-xs border border-slate-300 border-collapse">
                 <thead>
                   <tr className="bg-slate-900 text-white text-left">
@@ -1135,7 +1119,6 @@ export default function PurchaseOrdersModule({
                 </tbody>
               </table>
 
-              {/* Payment Summary (Right-Aligned Box) */}
               <div className="flex justify-end">
                 <div className="w-full sm:w-80 rounded-xl border border-slate-300 p-4 bg-slate-50 space-y-2 text-xs tabular-nums">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">Payment Summary</div>
@@ -1154,7 +1137,6 @@ export default function PurchaseOrdersModule({
                 </div>
               </div>
 
-              {/* Full-Width Advance / Partial Payment History (Below Payment Summary so long notes never overlap) */}
               <div className="space-y-2 pt-2">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Advance & Partial Payment History</div>
                 {Array.isArray(printPo.payments) && printPo.payments.length > 0 ? (
@@ -1184,7 +1166,6 @@ export default function PurchaseOrdersModule({
               </div>
             </div>
 
-            {/* Footer Terms & Signatory */}
             <div className="mt-10 pt-5 border-t border-slate-200 grid grid-cols-2 gap-6 items-end text-[11px] text-slate-600">
               <div className="space-y-1">
                 <div className="font-bold text-slate-800 uppercase text-[10px]">Terms & Conditions</div>
