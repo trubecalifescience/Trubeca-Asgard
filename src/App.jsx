@@ -137,7 +137,7 @@ export default function App() {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, show: showDashboard },
     { id: 'pos', label: 'POs & Costs', icon: Package, show: showPurchaseOrders },
     { id: 'customers', label: 'Customers & Docs', icon: Users, show: showCustomers },
-    { id: 'employees', label: 'Employees', icon: UserCheck, show: showCustomers || isMaster },
+    { id: 'employees', label: 'Sales Executives', icon: UserCheck, show: showCustomers || isMaster },
     { id: 'medicines', label: 'Medicines', icon: Pill, show: showMedicines },
     { id: 'suppliers', label: 'Suppliers', icon: Truck, show: showSuppliers },
     { id: 'team', label: 'Team & Access', icon: Shield, show: isMaster },
@@ -333,7 +333,7 @@ export default function App() {
               <div>
                 <h3 className="text-base font-bold text-white">Master Export (Both Companies)</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Exports all Trubeca & Asgard POs, Customers, Employees, Suppliers, Medicines, Team Access, and Photos.
+                  Exports all Trubeca & Asgard POs, Customers, Sales Executives, Suppliers, Medicines, Team Access, and Photos.
                 </p>
               </div>
               {!exportBusy && (
