@@ -32,24 +32,25 @@ export default function MedicinesModule({ companyId, isMaster, notify }) {
     });
   }, [activeCompany]);
 
-  // Merge Firestore docs with preloaded catalog (if a seed item has a saved photo/override in Firestore, use that)
-  const { meds, seedCount, customCount } = useMemo(() => {
+  // Merge Firestore overrides/custom items with preloaded items (hiding deleted ones)
+  const meds = useMemo(() => {
     const fsById = new Map(fsMeds.map((m) => [m.id, m]));
     const seedRaw = SEED_MEDICINES[activeCompany] || [];
-    const mergedSeed = seedRaw.map((m, idx) => {
+    const mergedSeed = [];
+    seedRaw.forEach((m, idx) => {
       const seedId = `seed_${activeCompany}_${idx}`;
       const override = fsById.get(seedId);
+      if (override?.deleted) return;
       if (override) {
-        return { ...m, ...override, id: seedId, _isSeed: true };
+        mergedSeed.push({ ...m, ...override, id: seedId, _isSeed: true });
+      } else {
+        mergedSeed.push({ id: seedId, _fromDb: false, _isSeed: true, ...m });
       }
-      return { id: seedId, _fromDb: false, _isSeed: true, ...m };
     });
-    const customOnly = fsMeds.filter((m) => !String(m.id).startsWith(`seed_${activeCompany}_`));
-    return {
-      meds: [...customOnly, ...mergedSeed],
-      seedCount: seedRaw.length,
-      customCount: customOnly.length,
-    };
+    const customOnly = fsMeds.filter(
+      (m) => !String(m.id).startsWith(`seed_${activeCompany}_`) && !m.deleted
+    );
+    return [...customOnly, ...mergedSeed];
   }, [fsMeds, activeCompany]);
 
   const categoryCounts = useMemo(() => {
@@ -61,26 +62,80 @@ export default function MedicinesModule({ companyId, isMaster, notify }) {
     return Object.entries(map);
   }, [meds]);
 
+  const openNew = () => {
+    setEditingId(null);
+    setForm({
+      name: '',
+      composition: '',
+      packSize: '',
+      packingStyle: '',
+      category: 'Tablet & Capsules',
+      mrp: '',
+      rate: '',
+    });
+    setShowModal(true);
+  };
+
+  const openEdit = (m) => {
+    setEditingId(m.id);
+    setForm({
+      name: m.name || '',
+      composition: m.composition || '',
+      packSize: m.packSize || '',
+      packingStyle: m.packingStyle || '',
+      category: m.category || 'Tablet & Capsules',
+      mrp: m.mrp ?? '',
+      rate: m.rate ?? '',
+    });
+    setShowModal(true);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     const payload = {
-      ...form,
+      name: form.name.trim(),
+      composition: form.composition.trim(),
+      packSize: form.packSize.trim(),
+      packingStyle: form.packingStyle.trim(),
+      category: form.category.trim() || 'Other',
       mrp: Number(form.mrp || 0),
       rate: Number(form.rate || 0),
+      deleted: false,
       updatedAt: new Date().toISOString(),
     };
-    if (editingId && !String(editingId).startsWith('seed_')) {
-      await updateDoc(doc(db, 'companies', activeCompany, 'medicines', editingId), payload);
+    if (editingId) {
+      await setDoc(doc(db, 'companies', activeCompany, 'medicines', editingId), payload, { merge: true });
       notify?.('Medicine updated');
     } else {
       await addDoc(collection(db, 'companies', activeCompany, 'medicines'), {
         ...payload,
         createdAt: new Date().toISOString(),
       });
-      notify?.('Medicine added to catalog');
+      notify?.('Medicine added');
     }
     setShowModal(false);
     setEditingId(null);
+  };
+
+  const handleDeleteMedicine = async (m) => {
+    if (!confirm(`Delete ${m.name}?`)) return;
+    if (m.photoPath) {
+      try {
+        await deleteObject(ref(storage, m.photoPath));
+      } catch {
+        // Ignore if already removed
+      }
+    }
+    if (m._isSeed) {
+      await setDoc(
+        doc(db, 'companies', activeCompany, 'medicines', m.id),
+        { deleted: true, photoUrl: '', photoPath: '', updatedAt: new Date().toISOString() },
+        { merge: true }
+      );
+    } else {
+      await deleteDoc(doc(db, 'companies', activeCompany, 'medicines', m.id));
+    }
+    notify?.(`${m.name} removed`);
   };
 
   const handlePhotoUpload = async (med, file) => {
@@ -94,7 +149,6 @@ export default function MedicinesModule({ companyId, isMaster, notify }) {
       await uploadBytes(storageRef, processed, { contentType: processed.type || 'image/jpeg' });
       const url = await getDownloadURL(storageRef);
 
-      // Delete old photo if replacing
       if (med.photoPath) {
         try {
           await deleteObject(ref(storage, med.photoPath));
@@ -104,15 +158,9 @@ export default function MedicinesModule({ companyId, isMaster, notify }) {
       }
 
       const medRef = doc(db, 'companies', activeCompany, 'medicines', med.id);
-      if (med._fromDb) {
-        await updateDoc(medRef, {
-          photoUrl: url,
-          photoPath: path,
-          updatedAt: new Date().toISOString(),
-        });
-      } else {
-        await setDoc(medRef, {
-          sNo: med.sNo || 0,
+      await setDoc(
+        medRef,
+        {
           name: med.name || '',
           composition: med.composition || '',
           packSize: med.packSize || '',
@@ -122,9 +170,11 @@ export default function MedicinesModule({ companyId, isMaster, notify }) {
           rate: Number(med.rate || 0),
           photoUrl: url,
           photoPath: path,
+          deleted: false,
           updatedAt: new Date().toISOString(),
-        });
-      }
+        },
+        { merge: true }
+      );
       notify?.(`Photo saved for ${med.name}`);
     } catch (err) {
       alert(`Photo upload failed: ${err?.message || 'Check Firebase Storage rules'}`);
@@ -173,15 +223,11 @@ export default function MedicinesModule({ companyId, isMaster, notify }) {
         </div>
         <div className="flex items-center gap-2.5">
           <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-full tabular-nums">
-            <Database className="w-3.5 h-3.5" /> {seedCount} Preloaded • {customCount} Custom
+            <Database className="w-3.5 h-3.5" /> {meds.length} Medicines
           </span>
           {isMaster && (
             <button
-              onClick={() => {
-                setEditingId(null);
-                setForm({ name: '', composition: '', packSize: '', packingStyle: '', category: 'Tablet & Capsules', mrp: '', rate: '' });
-                setShowModal(true);
-              }}
+              onClick={openNew}
               className="flex items-center gap-1.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-emerald-950/40"
             >
               <Plus className="w-4 h-4" /> Add Medicine
@@ -218,7 +264,7 @@ export default function MedicinesModule({ companyId, isMaster, notify }) {
               <th className="px-4 py-3.5">Category</th>
               <th className="px-4 py-3.5 text-right">MRP</th>
               <th className="px-4 py-3.5 text-right">Trade Rate</th>
-              {isMaster && <th className="px-4 py-3.5 text-right">Source</th>}
+              {isMaster && <th className="px-4 py-3.5 text-right">Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-white/5">
@@ -289,44 +335,34 @@ export default function MedicinesModule({ companyId, isMaster, notify }) {
                   </td>
                   {isMaster && (
                     <td className="px-4 py-3 text-right whitespace-nowrap">
-                      {!m._isSeed ? (
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            onClick={() => {
-                              setEditingId(m.id);
-                              setForm({
-                                name: m.name || '',
-                                composition: m.composition || '',
-                                packSize: m.packSize || '',
-                                packingStyle: m.packingStyle || '',
-                                category: m.category || 'Tablet & Capsules',
-                                mrp: m.mrp || '',
-                                rate: m.rate || '',
-                              });
-                              setShowModal(true);
-                            }}
-                            className="p-1.5 rounded-lg hover:bg-sky-500/20 text-sky-400"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={async () => {
-                              await deleteDoc(doc(db, 'companies', activeCompany, 'medicines', m.id));
-                              notify?.('Custom medicine removed');
-                            }}
-                            className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500">Catalog</span>
-                      )}
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          onClick={() => openEdit(m)}
+                          className="p-1.5 rounded-lg hover:bg-sky-500/20 text-sky-400"
+                          title="Edit medicine"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteMedicine(m)}
+                          className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400"
+                          title="Delete medicine"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   )}
                 </tr>
               );
             })}
+            {filtered.length === 0 && (
+              <tr>
+                <td colSpan={isMaster ? 8 : 7} className="px-4 py-10 text-center text-slate-500 text-xs">
+                  No medicines match this filter.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -336,23 +372,86 @@ export default function MedicinesModule({ companyId, isMaster, notify }) {
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form onSubmit={handleSubmit} className="w-full max-w-xl glass-card rounded-3xl p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">{editingId ? 'Edit Medicine' : 'Add Custom Medicine'}</h3>
+              <h3 className="text-base font-bold text-white">{editingId ? 'Edit Medicine' : 'Add Medicine'}</h3>
               <button type="button" onClick={() => setShowModal(false)} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input required placeholder="Product Name *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
-              <input placeholder="Category" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
-              <input placeholder="Composition / Salt" value={form.composition} onChange={(e) => setForm({ ...form, composition: e.target.value })} className="sm:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
-              <input placeholder="Pack Size (e.g. 10*10)" value={form.packSize} onChange={(e) => setForm({ ...form, packSize: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
-              <input placeholder="Packing Style (e.g. Alu/Alu)" value={form.packingStyle} onChange={(e) => setForm({ ...form, packingStyle: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
-              <input type="number" step="any" placeholder="MRP (₹)" value={form.mrp} onChange={(e) => setForm({ ...form, mrp: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
-              <input type="number" step="any" placeholder="Trade Rate (₹)" value={form.rate} onChange={(e) => setForm({ ...form, rate: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Product Name *</label>
+                <input
+                  required
+                  placeholder="Product Name"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3.5 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Category</label>
+                <input
+                  placeholder="e.g. Tablet & Capsules"
+                  value={form.category}
+                  onChange={(e) => setForm({ ...form, category: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3.5 py-2.5 text-sm"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] text-slate-400 mb-1">Composition / Salt</label>
+                <input
+                  placeholder="Composition / Salt"
+                  value={form.composition}
+                  onChange={(e) => setForm({ ...form, composition: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3.5 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Pack Size</label>
+                <input
+                  placeholder="e.g. 10*10"
+                  value={form.packSize}
+                  onChange={(e) => setForm({ ...form, packSize: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3.5 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Packing Style</label>
+                <input
+                  placeholder="e.g. Alu/Alu"
+                  value={form.packingStyle}
+                  onChange={(e) => setForm({ ...form, packingStyle: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3.5 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">MRP (₹)</label>
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="0"
+                  value={form.mrp}
+                  onChange={(e) => setForm({ ...form, mrp: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3.5 py-2.5 text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Trade Rate (₹)</label>
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="0"
+                  value={form.rate}
+                  onChange={(e) => setForm({ ...form, rate: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3.5 py-2.5 text-sm tabular-nums"
+                />
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowModal(false)} className="px-4 py-2 rounded-xl bg-white/5 text-xs font-medium">Cancel</button>
-              <button type="submit" className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Save Medicine</button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
+                {editingId ? 'Save Changes' : 'Save Medicine'}
+              </button>
             </div>
           </form>
         </div>
