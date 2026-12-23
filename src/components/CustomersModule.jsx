@@ -12,7 +12,7 @@ import {
   ExternalLink,
   FileCheck2,
   Mail,
-  Percent,
+  Tag,
   Phone,
   StickyNote,
   UserCheck,
@@ -41,6 +41,12 @@ function getAllDocs(c) {
     }));
 }
 
+function getDealDisplay(c) {
+  if (c.dealGiven && String(c.dealGiven).trim()) return String(c.dealGiven).trim();
+  if (Number(c.discountPct || 0) > 0) return `${c.discountPct}%`;
+  return '';
+}
+
 export default function CustomersModule({ companyId, isMaster, canWrite, notify }) {
   const activeCompany = companyId === 'both' ? 'trubeca' : companyId;
   const [customers, setCustomers] = useState([]);
@@ -55,7 +61,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
     salesExecutive: '',
     email: '',
     city: '',
-    discountPct: '',
+    dealGiven: '',
     gstNo: '',
     dlNo: '',
     fssaiNo: '',
@@ -108,7 +114,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
       salesExecutive: '',
       email: '',
       city: '',
-      discountPct: '',
+      dealGiven: '',
       gstNo: '',
       dlNo: '',
       fssaiNo: '',
@@ -129,7 +135,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
       salesExecutive: c.salesExecutive || '',
       email: c.email || '',
       city: c.city || '',
-      discountPct: c.discountPct ?? '',
+      dealGiven: getDealDisplay(c),
       gstNo: c.gstNo || '',
       dlNo: c.dlNo || '',
       fssaiNo: c.fssaiNo || '',
@@ -159,7 +165,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
       salesExecutive: form.salesExecutive || '',
       email: form.email.trim(),
       city: form.city.trim(),
-      discountPct: form.discountPct !== '' ? Number(form.discountPct) : 0,
+      dealGiven: form.dealGiven.trim(),
       gstNo: form.gstNo.trim(),
       dlNo: form.dlNo.trim(),
       fssaiNo: form.fssaiNo.trim(),
@@ -230,7 +236,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
     const contactText = normalizeContacts(c)
       .map((x) => `${x.label} ${x.phone}`)
       .join(' ');
-    return `${c.customerCode || ''} ${c.name || ''} ${c.salesExecutive || ''} ${c.email || ''} ${contactText} ${c.city || ''} ${c.gstNo || ''} ${c.panNo || ''} ${c.notes || ''}`
+    return `${c.customerCode || ''} ${c.name || ''} ${c.salesExecutive || ''} ${getDealDisplay(c)} ${c.email || ''} ${contactText} ${c.city || ''} ${c.gstNo || ''} ${c.panNo || ''} ${c.notes || ''}`
       .toLowerCase()
       .includes(search.toLowerCase());
   });
@@ -269,7 +275,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search ID, customer, sales exec, GST..."
+            placeholder="Search ID, customer, sales exec, deal, GST..."
             className="w-full rounded-2xl bg-slate-900/90 border border-white/10 pl-10 pr-4 py-2.5 text-sm focus:border-emerald-500 outline-none"
           />
         </div>
@@ -290,7 +296,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
               <th className="px-4 py-3.5">Customer, ID & Notes</th>
               <th className="px-4 py-3.5">Sales Executive</th>
               <th className="px-4 py-3.5">Contacts & Email</th>
-              <th className="px-3 py-3.5 text-center">Disc %</th>
+              <th className="px-3 py-3.5">Deal Given</th>
               <th className="px-4 py-3.5">Documents</th>
               {isMaster && <th className="px-4 py-3.5 text-right">Actions</th>}
             </tr>
@@ -300,6 +306,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
               const contactList = normalizeContacts(c).filter((x) => x.label || x.phone);
               const displayId = c.customerCode || `ID-${c.id.slice(0, 6).toUpperCase()}`;
               const docsList = getAllDocs(c);
+              const dealText = getDealDisplay(c);
               return (
                 <tr key={c.id} className="hover:bg-white/[0.03] transition">
                   <td className="px-4 py-3 max-w-md">
@@ -351,10 +358,10 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
                       </div>
                     )}
                   </td>
-                  <td className="px-3 py-3 text-center whitespace-nowrap">
-                    {Number(c.discountPct || 0) > 0 ? (
-                      <span className="inline-flex items-center gap-0.5 text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-full tabular-nums">
-                        {c.discountPct}%
+                  <td className="px-3 py-3 max-w-[180px]">
+                    {dealText ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2.5 py-1 rounded-xl break-words">
+                        <Tag className="w-3 h-3 shrink-0" /> {dealText}
                       </span>
                     ) : (
                       <span className="text-xs text-slate-500">—</span>
@@ -471,8 +478,14 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
                 <input type="email" placeholder="Customer Email ID" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full rounded-xl bg-slate-950 border border-white/10 pl-9 pr-3.5 py-2.5 text-sm" />
               </div>
               <div className="relative">
-                <Percent className="w-3.5 h-3.5 text-amber-400 absolute left-3 top-3.5" />
-                <input type="number" step="any" min="0" max="100" placeholder="Discount Given (%)" value={form.discountPct} onChange={(e) => setForm({ ...form, discountPct: e.target.value })} className="w-full rounded-xl bg-slate-950 border border-white/10 pl-9 pr-3.5 py-2.5 text-sm" />
+                <Tag className="w-3.5 h-3.5 text-amber-400 absolute left-3 top-3.5" />
+                <input
+                  type="text"
+                  placeholder="Deal Given (e.g. 2+1, 10% off, Packaging)"
+                  value={form.dealGiven}
+                  onChange={(e) => setForm({ ...form, dealGiven: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 pl-9 pr-3.5 py-2.5 text-sm"
+                />
               </div>
               <input placeholder="City / State" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
               <input placeholder="GST Number" value={form.gstNo} onChange={(e) => setForm({ ...form, gstNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono" />
