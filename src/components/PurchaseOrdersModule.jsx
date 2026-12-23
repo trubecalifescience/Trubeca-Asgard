@@ -15,6 +15,7 @@ import {
   Clock,
   Printer,
   Send,
+  Pill,
 } from 'lucide-react';
 import { db } from '../firebase';
 import { SEED_MEDICINES } from '../data/seedMedicines';
@@ -63,8 +64,23 @@ const emptyItem = () => ({
   gstRate: 12,
   devCharge: '0',
   devGstRate: 18,
+  expectedDeliveryDate: '',
   shipped: false,
 });
+
+function calcSingleItemTotal(it) {
+  const base = Number(it.qtyOrdered || 0) * Number(it.rate || 0);
+  const dev = Number(it.devCharge || 0);
+  const medGstPct = Number(it.gstRate ?? 0);
+  const devGstPct = Number(it.devGstRate ?? it.gstRate ?? 0);
+  const gst = (base * medGstPct) / 100 + (dev * devGstPct) / 100;
+  return {
+    base,
+    dev,
+    gst: Math.round(gst * 100) / 100,
+    total: Math.round((base + dev + gst) * 100) / 100,
+  };
+}
 
 function calcItemsBreakdown(items) {
   let subtotal = 0;
@@ -97,6 +113,72 @@ function getPaymentStatus(total, paid) {
   return { label: 'Partial', cls: 'bg-amber-500/20 text-amber-200 border-amber-500/30' };
 }
 
+function getDaysSinceOrder(dateStr) {
+  if (!dateStr) return 0;
+  const parts = String(dateStr).slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return 0;
+  const orderUtc = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.max(0, Math.floor((todayUtc - orderUtc) / 86400000));
+}
+
+function getElapsedBadgeProps(days, isClosed) {
+  const label = days === 0 ? 'Today (0d)' : days === 1 ? '1 day elapsed' : `${days} days elapsed`;
+  if (isClosed) {
+    return {
+      label: days === 0 ? 'Same day' : `${days}d total`,
+      style: {
+        backgroundColor: 'rgba(148, 163, 184, 0.14)',
+        borderColor: 'rgba(148, 163, 184, 0.28)',
+        color: '#cbd5e1',
+      },
+    };
+  }
+  if (days === 0) {
+    return {
+      label,
+      style: {
+        backgroundColor: 'rgba(16, 185, 129, 0.14)',
+        borderColor: 'rgba(16, 185, 129, 0.35)',
+        color: '#6ee7b7',
+      },
+    };
+  }
+  // Smooth daily red escalation from Day 1 up to Day 30+
+  const intensity = Math.min(1, days / 30);
+  const bgAlpha = (0.12 + intensity * 0.78).toFixed(2);
+  const borderAlpha = (0.30 + intensity * 0.68).toFixed(2);
+  const r = Math.round(239 - intensity * 39);
+  const g = Math.round(68 - intensity * 52);
+  const b = Math.round(68 - intensity * 52);
+  return {
+    label,
+    style: {
+      backgroundColor: `rgba(${r}, ${g}, ${b}, ${bgAlpha})`,
+      borderColor: `rgba(248, 113, 113, ${borderAlpha})`,
+      color: intensity >= 0.35 ? '#ffffff' : '#fecaca',
+      boxShadow:
+        days >= 4
+          ? `0 0 ${Math.round(4 + intensity * 14)}px rgba(239, 68, 68, ${(intensity * 0.55).toFixed(2)})`
+          : 'none',
+    },
+  };
+}
+
+function pickPrimaryExpectedDate(items, fallbackDate = '') {
+  const unshippedDates = (items || [])
+    .filter((i) => !i.shipped && i.expectedDeliveryDate)
+    .map((i) => i.expectedDeliveryDate)
+    .sort();
+  if (unshippedDates.length > 0) return unshippedDates[0];
+  const allDates = (items || [])
+    .filter((i) => i.expectedDeliveryDate)
+    .map((i) => i.expectedDeliveryDate)
+    .sort();
+  return allDates[0] || fallbackDate || '';
+}
+
 export default function PurchaseOrdersModule({
   companyId,
   isMaster,
@@ -122,7 +204,6 @@ export default function PurchaseOrdersModule({
     supplierCode: '',
     supplierName: '',
     orderDate: today,
-    expectedDeliveryDate: '',
     status: 'Pending',
     shipped: false,
     sentOnPortal: false,
@@ -175,7 +256,6 @@ export default function PurchaseOrdersModule({
       supplierCode: preselectedSupplier.supplierCode || '',
       supplierName: preselectedSupplier.name || '',
       orderDate: today,
-      expectedDeliveryDate: '',
       status: 'Pending',
       shipped: false,
       sentOnPortal: false,
@@ -193,6 +273,7 @@ export default function PurchaseOrdersModule({
     const seen = new Set();
     const merged = [];
     [...customMeds, ...seed].forEach((m) => {
+      if (m.deleted) return;
       const key = (m.name || '').trim().toLowerCase();
       if (key && !seen.has(key)) {
         seen.add(key);
@@ -218,7 +299,6 @@ export default function PurchaseOrdersModule({
       supplierCode: '',
       supplierName: '',
       orderDate: today,
-      expectedDeliveryDate: '',
       status: 'Pending',
       shipped: false,
       sentOnPortal: false,
@@ -242,6 +322,7 @@ export default function PurchaseOrdersModule({
             devCharge: it.devCharge ?? '0',
             gstRate: it.gstRate ?? 12,
             devGstRate: it.devGstRate ?? it.gstRate ?? 18,
+            expectedDeliveryDate: it.expectedDeliveryDate || po.expectedDeliveryDate || '',
             shipped: Boolean(it.shipped),
           }))
         : [
@@ -253,6 +334,7 @@ export default function PurchaseOrdersModule({
               devCharge: po.devCharge || '0',
               gstRate: po.gstRate ?? 12,
               devGstRate: po.devGstRate ?? po.gstRate ?? 18,
+              expectedDeliveryDate: po.expectedDeliveryDate || '',
               shipped: Boolean(po.shipped),
             },
           ];
@@ -267,7 +349,6 @@ export default function PurchaseOrdersModule({
       supplierCode: po.supplierCode || '',
       supplierName: po.supplierName || '',
       orderDate: po.orderDate || po.createdAt?.slice(0, 10) || today,
-      expectedDeliveryDate: po.expectedDeliveryDate || '',
       status: po.status || 'Pending',
       shipped: Boolean(po.shipped || po.status === 'Shipped'),
       sentOnPortal: Boolean(po.sentOnPortal),
@@ -326,27 +407,56 @@ export default function PurchaseOrdersModule({
     setNewPay({ amount: '', date: today, mode: 'NEFT / RTGS', note: '' });
   };
 
-  const handleToggleShip = async (po) => {
-    const isCurrentlyShipped = Boolean(po.shipped || po.status === 'Shipped');
-    if (isCurrentlyShipped) {
-      const revertStatus = po.prevStatus && po.prevStatus !== 'Shipped' ? po.prevStatus : 'Pending';
-      await updateDoc(doc(db, 'companies', activeCompany, 'purchaseOrders', po.id), {
-        shipped: false,
-        shippedAt: null,
-        status: revertStatus,
-        updatedAt: new Date().toISOString(),
-      });
-      notify?.(`${po.poNumber} marked Unshipped`);
-    } else {
-      await updateDoc(doc(db, 'companies', activeCompany, 'purchaseOrders', po.id), {
-        shipped: true,
-        shippedAt: new Date().toISOString(),
-        prevStatus: po.status || 'Pending',
-        status: 'Shipped',
-        updatedAt: new Date().toISOString(),
-      });
-      notify?.(`${po.poNumber} marked Shipped`);
+  // Toggle Ship / Unship for an individual medicine line item
+  const handleToggleItemShip = async (po, itemIdx) => {
+    const existingItems =
+      Array.isArray(po.items) && po.items.length > 0
+        ? po.items
+        : [
+            {
+              medicine: po.medicine || 'Item',
+              qtyOrdered: Number(po.qtyOrdered || 0),
+              qtyDelivered: Number(po.qtyDelivered || 0),
+              rate: Number(po.rate || 0),
+              devCharge: Number(po.devCharge || 0),
+              gstRate: Number(po.gstRate ?? 0),
+              devGstRate: Number(po.devGstRate ?? 0),
+              expectedDeliveryDate: po.expectedDeliveryDate || '',
+              shipped: Boolean(po.shipped),
+            },
+          ];
+
+    const nextItems = existingItems.map((it, i) =>
+      i === itemIdx ? { ...it, shipped: !Boolean(it.shipped) } : it
+    );
+    const shippedCount = nextItems.filter((it) => it.shipped).length;
+    const allShipped = shippedCount === nextItems.length;
+    const someShipped = shippedCount > 0 && shippedCount < nextItems.length;
+
+    let nextStatus = po.status || 'Pending';
+    if (po.status !== 'Delivered' && po.status !== 'Cancelled') {
+      if (allShipped) nextStatus = 'Shipped';
+      else if (someShipped) nextStatus = 'Partial';
+      else nextStatus = po.prevStatus && po.prevStatus !== 'Shipped' && po.prevStatus !== 'Partial' ? po.prevStatus : 'Pending';
     }
+
+    const nextExpected = pickPrimaryExpectedDate(nextItems, po.expectedDeliveryDate);
+    const toggledItem = nextItems[itemIdx];
+
+    await updateDoc(doc(db, 'companies', activeCompany, 'purchaseOrders', po.id), {
+      items: nextItems,
+      shipped: allShipped,
+      shippedAt: allShipped ? new Date().toISOString() : null,
+      prevStatus: po.prevStatus || po.status || 'Pending',
+      status: nextStatus,
+      expectedDeliveryDate: nextExpected,
+      updatedAt: new Date().toISOString(),
+    });
+    notify?.(
+      toggledItem.shipped
+        ? `${toggledItem.medicine} (${po.poNumber}) marked Shipped`
+        : `${toggledItem.medicine} (${po.poNumber}) marked Unshipped`
+    );
   };
 
   const handleToggleSent = async (po) => {
@@ -369,18 +479,22 @@ export default function PurchaseOrdersModule({
       devCharge: Number(it.devCharge || 0),
       gstRate: Number(it.gstRate ?? 0),
       devGstRate: Number(it.devGstRate ?? 0),
+      expectedDeliveryDate: it.expectedDeliveryDate || '',
       shipped: Boolean(it.shipped),
     }));
     const { subtotal, devTotal, gstTotal, total: totalAmount } = calcItemsBreakdown(cleanedItems);
     const advancePaid = calcPaid(form.payments);
-    const isShipped = form.status === 'Shipped' || Boolean(form.shipped);
+    const allItemsShipped = cleanedItems.length > 0 && cleanedItems.every((i) => i.shipped);
+    const isShipped = form.status === 'Shipped' || allItemsShipped;
+    const primaryExpectedDate = pickPrimaryExpectedDate(cleanedItems);
+
     const payload = {
       poNumber: form.poNumber,
       supplierId: form.supplierId || '',
       supplierCode: form.supplierCode || '',
       supplierName: form.supplierName,
       orderDate: form.orderDate,
-      expectedDeliveryDate: form.expectedDeliveryDate,
+      expectedDeliveryDate: primaryExpectedDate,
       status: form.status,
       shipped: isShipped,
       sentOnPortal: Boolean(form.sentOnPortal),
@@ -412,14 +526,16 @@ export default function PurchaseOrdersModule({
     let paid = 0;
     let shipped = 0;
     let sent = 0;
+    let totalLineItems = 0;
     pos.forEach((p) => {
       const items = Array.isArray(p.items) && p.items.length > 0 ? p.items : [];
+      totalLineItems += Math.max(1, items.length);
       val += items.length ? calcItemsBreakdown(items).total : Number(p.totalAmount || 0);
       paid += Array.isArray(p.payments) ? calcPaid(p.payments) : Number(p.advancePaid || 0);
       if (p.shipped || p.status === 'Shipped') shipped += 1;
       if (p.sentOnPortal) sent += 1;
     });
-    return { count: pos.length, val, paid, bal: Math.max(0, val - paid), shipped, sent };
+    return { count: pos.length, totalLineItems, val, paid, bal: Math.max(0, val - paid), shipped, sent };
   }, [pos]);
 
   const statusCounts = useMemo(() => {
@@ -431,14 +547,51 @@ export default function PurchaseOrdersModule({
     return map;
   }, [pos]);
 
-  const filteredPos = pos.filter((p) => {
-    const matchesStatus = statusFilter === 'All' || (p.status || 'Pending') === statusFilter;
-    const medNames = Array.isArray(p.items) ? p.items.map((i) => i.medicine).join(' ') : p.medicine || '';
-    const matchesQ = `${p.poNumber || ''} ${p.supplierCode || ''} ${p.supplierName || ''} ${medNames}`
-      .toLowerCase()
-      .includes(search.toLowerCase());
-    return matchesStatus && matchesQ;
-  });
+  // Expand every PO into separate medicine line-item rows
+  const expandedRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const rows = [];
+    pos.forEach((p) => {
+      const matchesStatus = statusFilter === 'All' || (p.status || 'Pending') === statusFilter;
+      if (!matchesStatus) return;
+
+      const items =
+        Array.isArray(p.items) && p.items.length > 0
+          ? p.items
+          : [
+              {
+                medicine: p.medicine || '—',
+                qtyOrdered: Number(p.qtyOrdered || 0),
+                qtyDelivered: Number(p.qtyDelivered || 0),
+                rate: Number(p.rate || 0),
+                devCharge: Number(p.devCharge || 0),
+                gstRate: Number(p.gstRate ?? 0),
+                devGstRate: Number(p.devGstRate ?? 0),
+                expectedDeliveryDate: p.expectedDeliveryDate || '',
+                shipped: Boolean(p.shipped),
+              },
+            ];
+
+      const poHeaderMatches =
+        !q ||
+        `${p.poNumber || ''} ${p.supplierCode || ''} ${p.supplierName || ''}`
+          .toLowerCase()
+          .includes(q);
+
+      items.forEach((item, itemIdx) => {
+        const itemMatches = !q || poHeaderMatches || (item.medicine || '').toLowerCase().includes(q);
+        if (!itemMatches) return;
+        rows.push({
+          rowKey: `${p.id}_${itemIdx}`,
+          po: p,
+          item,
+          itemIdx,
+          itemCount: items.length,
+        });
+      });
+    });
+    return rows;
+  }, [pos, statusFilter, search]);
 
   const modalTotals = calcItemsBreakdown(form.items);
   const modalPaid = calcPaid(form.payments);
@@ -461,14 +614,16 @@ export default function PurchaseOrdersModule({
       {/* Mini KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 no-print">
         <div className="glass-card rounded-2xl p-4">
-          <div className="text-[11px] text-slate-400">Total Purchase Orders</div>
+          <div className="text-[11px] text-slate-400">Purchase Orders & Items</div>
           <div className="text-xl font-bold text-white mt-1 tabular-nums">
-            {summary.count} <span className="text-xs font-normal text-emerald-400 ml-1">({summary.sent} sent)</span>
+            {summary.count} POs <span className="text-xs font-normal text-slate-400 ml-1">({summary.totalLineItems} items)</span>
           </div>
         </div>
         <div className="glass-card rounded-2xl p-4">
-          <div className="text-[11px] text-slate-400">Shipped Orders</div>
-          <div className="text-xl font-bold text-cyan-300 mt-1 tabular-nums">{summary.shipped}</div>
+          <div className="text-[11px] text-slate-400">Shipped / Portal Sent</div>
+          <div className="text-xl font-bold text-cyan-300 mt-1 tabular-nums">
+            {summary.shipped} <span className="text-xs font-normal text-emerald-400 ml-1">({summary.sent} sent)</span>
+          </div>
         </div>
         <div className="glass-card rounded-2xl p-4">
           <div className="text-[11px] text-slate-400">Total PO Value (Incl. GST)</div>
@@ -518,114 +673,157 @@ export default function PurchaseOrdersModule({
         )}
       </div>
 
-      {/* Full-Row Colored PO Table */}
+      {/* Per-Medicine Line-Item PO Table */}
       <div className="glass-card rounded-3xl overflow-x-auto no-print">
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-950/80 text-slate-400 text-[11px] uppercase tracking-wider border-b border-white/10">
             <tr>
-              <th className="px-4 py-3.5">PO # & Dates</th>
-              <th className="px-4 py-3.5">Supplier & Line Items</th>
-              <th className="px-4 py-3.5">Delivery</th>
-              <th className="px-4 py-3.5 text-right">Total (Incl. GST) & Paid</th>
+              <th className="px-4 py-3.5">PO # & Order Age</th>
+              <th className="px-4 py-3.5">Supplier & Medicine Item</th>
+              <th className="px-4 py-3.5">Expected Delivery</th>
+              <th className="px-4 py-3.5 text-right">Item Total & PO Payment</th>
               <th className="px-4 py-3.5">Status</th>
-              {isMaster && <th className="px-3 py-3.5 text-center">Ship / Unship</th>}
+              {isMaster && <th className="px-3 py-3.5 text-center">Ship Item</th>}
               {isMaster && <th className="px-3 py-3.5 text-center">Sent</th>}
               {isMaster && <th className="px-4 py-3.5 text-right">Actions</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-white/10">
-            {filteredPos.map((p) => {
+            {expandedRows.map(({ rowKey, po: p, item, itemIdx, itemCount }) => {
               const items = Array.isArray(p.items) && p.items.length > 0 ? p.items : [];
-              const bk = items.length ? calcItemsBreakdown(items) : { total: Number(p.totalAmount || 0), gstTotal: Number(p.gstTotal || 0) };
+              const poBk = items.length ? calcItemsBreakdown(items) : { total: Number(p.totalAmount || 0), gstTotal: Number(p.gstTotal || 0) };
+              const itemCalc = calcSingleItemTotal(item);
               const paid = Array.isArray(p.payments) ? calcPaid(p.payments) : Number(p.advancePaid || 0);
-              const bal = Math.max(0, bk.total - paid);
-              const payBadge = getPaymentStatus(bk.total, paid);
-              const ordered = items.length ? items.reduce((s, i) => s + Number(i.qtyOrdered || 0), 0) : Number(p.qtyOrdered || 0);
-              const delivered = items.length ? items.reduce((s, i) => s + Number(i.qtyDelivered || 0), 0) : Number(p.qtyDelivered || 0);
-              const pct = ordered > 0 ? Math.min(100, Math.round((delivered / ordered) * 100)) : 0;
-              const isShipped = Boolean(p.shipped || p.status === 'Shipped');
+              const bal = Math.max(0, Math.round((poBk.total - paid) * 100) / 100);
+              const payBadge = getPaymentStatus(poBk.total, paid);
+
+              const orderDateStr = p.orderDate || p.createdAt?.slice(0, 10) || '';
+              const daysElapsed = getDaysSinceOrder(orderDateStr);
+              const isClosed = p.status === 'Delivered' || p.status === 'Cancelled';
+              const elapsedBadge = getElapsedBadgeProps(daysElapsed, isClosed);
+
+              const itemExpDate = item.expectedDeliveryDate || p.expectedDeliveryDate || '';
+              const itemShipped = Boolean(item.shipped || p.status === 'Shipped');
               const isOverdue =
-                p.expectedDeliveryDate &&
-                p.expectedDeliveryDate < today &&
-                p.status !== 'Delivered' &&
-                p.status !== 'Cancelled';
-              const rowClass = STATUS_ROW_STYLE[p.status] || STATUS_ROW_STYLE.Pending;
+                itemExpDate &&
+                itemExpDate < today &&
+                !isClosed &&
+                !itemShipped;
+
+              const effectiveRowStatus = itemShipped && !isClosed ? 'Shipped' : p.status || 'Pending';
+              const rowClass = STATUS_ROW_STYLE[effectiveRowStatus] || STATUS_ROW_STYLE.Pending;
 
               return (
-                <tr key={p.id} className={`transition ${rowClass}`}>
+                <tr key={rowKey} className={`transition ${rowClass}`}>
+                  {/* PO # + Order Date + Daily Escalating Red Timer */}
                   <td className="px-4 py-3.5 whitespace-nowrap">
-                    <div className="font-mono text-xs font-bold text-white">{p.poNumber}</div>
-                    {p.orderDate && <div className="text-[11px] text-slate-400 mt-0.5">Ord: {p.orderDate}</div>}
-                    {p.expectedDeliveryDate && (
-                      <div className={`text-[11px] flex items-center gap-1 mt-0.5 ${isOverdue ? 'text-rose-300 font-bold' : 'text-slate-300'}`}>
-                        <Clock className="w-3 h-3" /> Exp: {p.expectedDeliveryDate}
-                      </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-xs font-bold text-white">{p.poNumber}</span>
+                      {itemCount > 1 && (
+                        <span className="text-[10px] font-semibold bg-white/10 text-slate-300 px-1.5 py-0.5 rounded">
+                          {itemIdx + 1}/{itemCount}
+                        </span>
+                      )}
+                    </div>
+                    {orderDateStr && (
+                      <div className="text-[11px] text-slate-400 mt-0.5">Ord: {orderDateStr}</div>
                     )}
+                    <div className="mt-1.5">
+                      <span
+                        style={elapsedBadge.style}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full border tabular-nums"
+                        title={`Placed on ${orderDateStr || 'unknown date'} (${daysElapsed} days ago)`}
+                      >
+                        <Clock className="w-3 h-3 shrink-0" />
+                        {elapsedBadge.label}
+                      </span>
+                    </div>
                   </td>
+
+                  {/* Supplier & Individual Medicine Line Item */}
                   <td className="px-4 py-3.5">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 text-xs text-slate-300">
                       {p.supplierCode && (
                         <span className="font-mono text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30 px-1.5 py-0.5 rounded">
                           {p.supplierCode}
                         </span>
                       )}
-                      <span className="font-bold text-white">{p.supplierName}</span>
+                      <span className="font-medium text-slate-200">{p.supplierName}</span>
                     </div>
-                    <div className="flex flex-wrap gap-1 mt-1.5">
-                      {items.length > 0 ? (
-                        items.map((i, idx) => (
-                          <span
-                            key={idx}
-                            className={`text-[11px] px-2 py-0.5 rounded-lg border ${
-                              i.shipped
-                                ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
-                                : 'bg-slate-950/70 border-white/10 text-slate-200'
-                            }`}
-                          >
-                            {i.medicine} <span className="opacity-75">×{i.qtyOrdered}</span>
-                            {Number(i.gstRate || 0) > 0 && <span className="text-[10px] text-emerald-300 ml-1">({i.gstRate}% GST)</span>}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-xs text-slate-300">{p.medicine || '—'}</span>
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <Pill className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="font-bold text-white text-sm">{item.medicine}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-0.5 flex flex-wrap gap-x-2.5 gap-y-0.5 tabular-nums">
+                      <span>Qty: <strong className="text-white">{item.qtyOrdered || 0}</strong></span>
+                      <span>Rate: <strong className="text-white">₹{Number(item.rate || 0).toLocaleString('en-IN')}</strong></span>
+                      <span className="text-emerald-300">GST: {item.gstRate ?? 0}%</span>
+                      {Number(item.devCharge || 0) > 0 && (
+                        <span className="text-sky-300">
+                          Dev: ₹{Number(item.devCharge).toLocaleString('en-IN')} ({item.devGstRate ?? item.gstRate ?? 0}%)
+                        </span>
                       )}
                     </div>
                   </td>
-                  <td className="px-4 py-3.5 w-36">
-                    <div className="text-[11px] text-slate-200 mb-1.5 tabular-nums font-medium">
-                      {delivered} / {ordered} ({pct}%)
-                    </div>
-                    <div className="h-1.5 w-full bg-slate-950/70 rounded-full overflow-hidden">
-                      <div className="h-full bg-emerald-400 rounded-full" style={{ width: `${pct}%` }} />
-                    </div>
-                  </td>
-                  <td className="px-4 py-3.5 text-right whitespace-nowrap tabular-nums">
-                    <div className="font-bold text-white">₹{bk.total.toLocaleString('en-IN')}</div>
-                    {bk.gstTotal > 0 && (
-                      <div className="text-[10px] text-emerald-300/90">Incl. GST ₹{bk.gstTotal.toLocaleString('en-IN')}</div>
+
+                  {/* Per-Medicine Expected Delivery Date */}
+                  <td className="px-4 py-3.5 whitespace-nowrap">
+                    {itemExpDate ? (
+                      <div className="space-y-1">
+                        <div className={`text-xs font-semibold flex items-center gap-1.5 tabular-nums ${isOverdue ? 'text-rose-300' : 'text-slate-200'}`}>
+                          <Calendar className="w-3.5 h-3.5 shrink-0" />
+                          {itemExpDate}
+                        </div>
+                        {isOverdue && (
+                          <span className="inline-block text-[10px] font-bold bg-rose-600/30 text-rose-200 border border-rose-500/40 px-2 py-0.5 rounded-full">
+                            Overdue
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-slate-500">Not set</span>
                     )}
-                    <div className="text-[11px] text-sky-300">Paid: ₹{paid.toLocaleString('en-IN')}</div>
+                  </td>
+
+                  {/* Line Total + PO Payment Summary */}
+                  <td className="px-4 py-3.5 text-right whitespace-nowrap tabular-nums">
+                    <div className="font-bold text-white text-sm">₹{itemCalc.total.toLocaleString('en-IN')}</div>
+                    {itemCount > 1 && (
+                      <div className="text-[10px] text-slate-400">PO Total: ₹{poBk.total.toLocaleString('en-IN')}</div>
+                    )}
+                    <div className="text-[11px] text-sky-300 mt-0.5">PO Paid: ₹{paid.toLocaleString('en-IN')}</div>
                     <div className="flex items-center justify-end gap-1.5 mt-1">
                       <span className={`text-[10px] border px-1.5 py-0.5 rounded-full ${payBadge.cls}`}>{payBadge.label}</span>
                       {bal > 0 && <span className="text-[11px] text-amber-200">Bal: ₹{bal.toLocaleString('en-IN')}</span>}
                     </div>
                   </td>
+
+                  {/* Status */}
                   <td className="px-4 py-3.5 whitespace-nowrap">
-                    <span className={`text-xs border rounded-full px-2.5 py-1 font-semibold ${STATUS_BADGE[p.status] || STATUS_BADGE.Pending}`}>
-                      {p.status || 'Pending'}
-                    </span>
+                    <div className="flex flex-col items-start gap-1">
+                      <span className={`text-xs border rounded-full px-2.5 py-1 font-semibold ${STATUS_BADGE[p.status] || STATUS_BADGE.Pending}`}>
+                        {p.status || 'Pending'}
+                      </span>
+                      {item.shipped && p.status !== 'Shipped' && p.status !== 'Delivered' && (
+                        <span className="text-[10px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 px-2 py-0.5 rounded-full">
+                          Item Shipped
+                        </span>
+                      )}
+                    </div>
                   </td>
+
+                  {/* Per-Medicine Ship / Unship */}
                   {isMaster && (
                     <td className="px-3 py-3.5 text-center whitespace-nowrap">
                       <button
-                        onClick={() => handleToggleShip(p)}
+                        onClick={() => handleToggleItemShip(p, itemIdx)}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
-                          isShipped
+                          item.shipped
                             ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/40'
                             : 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border-cyan-400/40'
                         }`}
                       >
-                        {isShipped ? (
+                        {item.shipped ? (
                           <>
                             <Undo2 className="w-3.5 h-3.5" /> Unship
                           </>
@@ -637,6 +835,8 @@ export default function PurchaseOrdersModule({
                       </button>
                     </td>
                   )}
+
+                  {/* Sent on Portal */}
                   {isMaster && (
                     <td className="px-3 py-3.5 text-center whitespace-nowrap">
                       <button
@@ -652,6 +852,8 @@ export default function PurchaseOrdersModule({
                       </button>
                     </td>
                   )}
+
+                  {/* Actions */}
                   {isMaster && (
                     <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1">
                       <button
@@ -670,7 +872,7 @@ export default function PurchaseOrdersModule({
                       </button>
                       <button
                         onClick={async () => {
-                          if (confirm(`Delete PO ${p.poNumber}?`)) {
+                          if (confirm(`Delete entire PO ${p.poNumber}?`)) {
                             await deleteDoc(doc(db, 'companies', activeCompany, 'purchaseOrders', p.id));
                             notify?.(`Deleted ${p.poNumber}`);
                           }
@@ -685,7 +887,7 @@ export default function PurchaseOrdersModule({
                 </tr>
               );
             })}
-            {filteredPos.length === 0 && (
+            {expandedRows.length === 0 && (
               <tr>
                 <td colSpan={8} className="px-4 py-10 text-center text-slate-500 text-xs">
                   No purchase orders match this view. Click <strong>New Purchase Order</strong> to create one.
@@ -709,7 +911,7 @@ export default function PurchaseOrdersModule({
                   {editingId ? `Edit Purchase Order • ${form.poNumber}` : 'Create New Purchase Order'}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Search shared supplier by name or ID, set separate Med & Dev GST %, track partial payments & portal dispatch.
+                  Add multiple medicines under one PO with separate delivery dates, GST %, and payment tracking.
                 </p>
               </div>
               <button type="button" onClick={() => setModalOpen(false)} className="p-2 rounded-xl hover:bg-white/10 text-slate-400">
@@ -725,7 +927,7 @@ export default function PurchaseOrdersModule({
               ))}
             </datalist>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1">PO Number *</label>
                 <input
@@ -752,24 +954,13 @@ export default function PurchaseOrdersModule({
 
               <div>
                 <label className="block text-[11px] text-slate-400 mb-1 flex items-center gap-1">
-                  <Calendar className="w-3 h-3" /> Order Date
+                  <Calendar className="w-3 h-3" /> Order Date *
                 </label>
                 <input
                   type="date"
+                  required
                   value={form.orderDate}
                   onChange={(e) => setForm({ ...form, orderDate: e.target.value })}
-                  className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-sm"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1 flex items-center gap-1">
-                  <Calendar className="w-3 h-3 text-emerald-400" /> Expected Delivery
-                </label>
-                <input
-                  type="date"
-                  value={form.expectedDeliveryDate}
-                  onChange={(e) => setForm({ ...form, expectedDeliveryDate: e.target.value })}
                   className="w-full rounded-xl bg-slate-950 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-sm"
                 />
               </div>
@@ -817,7 +1008,8 @@ export default function PurchaseOrdersModule({
               ))}
             </datalist>
 
-            <div className="space-y-2.5 border-t border-white/10 pt-4">
+            {/* Per-Medicine Line Items with Individual Expected Delivery Dates */}
+            <div className="space-y-3 border-t border-white/10 pt-4">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                   Medicine Line Items ({form.items.length})
@@ -831,94 +1023,123 @@ export default function PurchaseOrdersModule({
                 </button>
               </div>
 
-              <div className="hidden sm:grid grid-cols-12 gap-2 text-[11px] text-slate-500 px-2">
-                <span className="col-span-3">Medicine</span>
-                <span className="col-span-2">Qty Ordered</span>
-                <span className="col-span-2">Rate (₹)</span>
-                <span className="col-span-1">Med GST</span>
-                <span className="col-span-1">Dev (₹)</span>
-                <span className="col-span-1">Dev GST</span>
-                <span className="col-span-2 text-right">Ship / Del</span>
-              </div>
+              {form.items.map((it, idx) => {
+                const linePreview = calcSingleItemTotal(it);
+                return (
+                  <div key={idx} className="bg-slate-950/75 border border-white/10 p-3.5 rounded-2xl space-y-3">
+                    <div className="grid grid-cols-12 gap-2.5">
+                      <div className="col-span-12 sm:col-span-5">
+                        <label className="block text-[10px] text-slate-400 mb-1">Medicine #{idx + 1} *</label>
+                        <input
+                          required
+                          list="po-med-catalog"
+                          placeholder="Type or select medicine..."
+                          value={it.medicine}
+                          onChange={(e) => updateItem(idx, 'medicine', e.target.value)}
+                          className="w-full rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div className="col-span-6 sm:col-span-3">
+                        <label className="block text-[10px] text-slate-400 mb-1">Qty Ordered *</label>
+                        <input
+                          type="number"
+                          required
+                          placeholder="Qty Ordered"
+                          value={it.qtyOrdered}
+                          onChange={(e) => updateItem(idx, 'qtyOrdered', e.target.value)}
+                          className="w-full rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="col-span-6 sm:col-span-2">
+                        <label className="block text-[10px] text-slate-400 mb-1">Rate (₹)</label>
+                        <input
+                          type="number"
+                          step="any"
+                          placeholder="Rate ₹"
+                          value={it.rate}
+                          onChange={(e) => updateItem(idx, 'rate', e.target.value)}
+                          className="w-full rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="col-span-12 sm:col-span-2">
+                        <label className="block text-[10px] text-slate-400 mb-1">Med GST %</label>
+                        <select
+                          value={it.gstRate ?? 12}
+                          onChange={(e) => updateItem(idx, 'gstRate', Number(e.target.value))}
+                          className="w-full rounded-xl bg-slate-900 border border-white/10 px-2.5 py-2 text-xs tabular-nums"
+                        >
+                          {GST_SLABS.map((g) => (
+                            <option key={g} value={g}>{g}%</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
 
-              {form.items.map((it, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-slate-950/70 border border-white/5 p-2.5 rounded-2xl">
-                  <input
-                    required
-                    list="po-med-catalog"
-                    placeholder="Type or select medicine..."
-                    value={it.medicine}
-                    onChange={(e) => updateItem(idx, 'medicine', e.target.value)}
-                    className="col-span-12 sm:col-span-3 rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs"
-                  />
-                  <input
-                    type="number"
-                    required
-                    placeholder="Qty Ordered"
-                    value={it.qtyOrdered}
-                    onChange={(e) => updateItem(idx, 'qtyOrdered', e.target.value)}
-                    className="col-span-6 sm:col-span-2 rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs tabular-nums"
-                  />
-                  <input
-                    type="number"
-                    step="any"
-                    placeholder="Rate ₹"
-                    value={it.rate}
-                    onChange={(e) => updateItem(idx, 'rate', e.target.value)}
-                    className="col-span-6 sm:col-span-2 rounded-xl bg-slate-900 border border-white/10 px-2.5 py-2 text-xs tabular-nums"
-                  />
-                  <select
-                    value={it.gstRate ?? 12}
-                    onChange={(e) => updateItem(idx, 'gstRate', Number(e.target.value))}
-                    title="Medicine GST %"
-                    className="col-span-4 sm:col-span-1 rounded-xl bg-slate-900 border border-white/10 px-1.5 py-2 text-xs tabular-nums"
-                  >
-                    {GST_SLABS.map((g) => (
-                      <option key={g} value={g}>{g}%</option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    step="any"
-                    placeholder="Dev ₹"
-                    value={it.devCharge}
-                    onChange={(e) => updateItem(idx, 'devCharge', e.target.value)}
-                    className="col-span-4 sm:col-span-1 rounded-xl bg-slate-900 border border-white/10 px-2 py-2 text-xs tabular-nums"
-                  />
-                  <select
-                    value={it.devGstRate ?? 18}
-                    onChange={(e) => updateItem(idx, 'devGstRate', Number(e.target.value))}
-                    title="Dev Charge GST %"
-                    className="col-span-4 sm:col-span-1 rounded-xl bg-slate-900 border border-white/10 px-1.5 py-2 text-xs tabular-nums"
-                  >
-                    {GST_SLABS.map((g) => (
-                      <option key={g} value={g}>{g}%</option>
-                    ))}
-                  </select>
-                  <div className="col-span-12 sm:col-span-2 flex items-center justify-end gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => updateItem(idx, 'shipped', !it.shipped)}
-                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition ${
-                        it.shipped
-                          ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-                          : 'bg-slate-900 text-slate-400 border-white/10 hover:text-white'
-                      }`}
-                    >
-                      {it.shipped ? 'Shipped' : 'Ship'}
-                    </button>
-                    {form.items.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setForm({ ...form, items: form.items.filter((_, i) => i !== idx) })}
-                        className="text-rose-400 hover:text-rose-300 p-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <div className="grid grid-cols-12 gap-2.5 items-end">
+                      <div className="col-span-12 sm:col-span-4">
+                        <label className="block text-[10px] text-emerald-400 mb-1 flex items-center gap-1">
+                          <Calendar className="w-3 h-3" /> Expected Delivery Date (This Medicine)
+                        </label>
+                        <input
+                          type="date"
+                          value={it.expectedDeliveryDate || ''}
+                          onChange={(e) => updateItem(idx, 'expectedDeliveryDate', e.target.value)}
+                          className="w-full rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div className="col-span-6 sm:col-span-3">
+                        <label className="block text-[10px] text-slate-400 mb-1">Dev Charge (₹)</label>
+                        <input
+                          type="number"
+                          step="any"
+                          placeholder="0"
+                          value={it.devCharge}
+                          onChange={(e) => updateItem(idx, 'devCharge', e.target.value)}
+                          className="w-full rounded-xl bg-slate-900 border border-white/10 px-3 py-2 text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="col-span-6 sm:col-span-2">
+                        <label className="block text-[10px] text-slate-400 mb-1">Dev GST %</label>
+                        <select
+                          value={it.devGstRate ?? 18}
+                          onChange={(e) => updateItem(idx, 'devGstRate', Number(e.target.value))}
+                          className="w-full rounded-xl bg-slate-900 border border-white/10 px-2.5 py-2 text-xs tabular-nums"
+                        >
+                          {GST_SLABS.map((g) => (
+                            <option key={g} value={g}>{g}%</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="col-span-12 sm:col-span-3 flex items-center justify-between sm:justify-end gap-2">
+                        <span className="text-xs font-bold text-emerald-400 tabular-nums">
+                          ₹{linePreview.total.toLocaleString('en-IN')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateItem(idx, 'shipped', !it.shipped)}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition ${
+                            it.shipped
+                              ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                              : 'bg-slate-900 text-slate-400 border-white/10 hover:text-white'
+                          }`}
+                        >
+                          {it.shipped ? 'Shipped' : 'Ship'}
+                        </button>
+                        {form.items.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setForm({ ...form, items: form.items.filter((_, i) => i !== idx) })}
+                            className="text-rose-400 hover:text-rose-300 p-1.5 rounded-lg hover:bg-rose-500/15"
+                            title="Remove medicine row"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="space-y-2.5 border-t border-white/10 pt-4">
@@ -1044,9 +1265,6 @@ export default function PurchaseOrdersModule({
                   </div>
                   <div className="font-mono text-base font-extrabold text-slate-900 mt-2">{printPo.poNumber}</div>
                   <div className="text-xs text-slate-600 mt-0.5">Date: {printPo.orderDate || printPo.createdAt?.slice(0, 10) || '—'}</div>
-                  {printPo.expectedDeliveryDate && (
-                    <div className="text-xs text-slate-600">Expected Delivery: <strong>{printPo.expectedDeliveryDate}</strong></div>
-                  )}
                 </div>
               </div>
 
@@ -1088,10 +1306,10 @@ export default function PurchaseOrdersModule({
               <table className="w-full text-xs border border-slate-300 border-collapse">
                 <thead>
                   <tr className="bg-slate-900 text-white text-left">
-                    <th className="py-2.5 px-2.5 border border-slate-700 w-10">#</th>
-                    <th className="py-2.5 px-2.5 border border-slate-700">Product / Medicine Description</th>
-                    <th className="py-2.5 px-2.5 border border-slate-700 text-right">Qty Ord</th>
-                    <th className="py-2.5 px-2.5 border border-slate-700 text-right">Qty Del</th>
+                    <th className="py-2.5 px-2.5 border border-slate-700 w-9">#</th>
+                    <th className="py-2.5 px-2.5 border border-slate-700">Product / Medicine</th>
+                    <th className="py-2.5 px-2.5 border border-slate-700 whitespace-nowrap">Exp. Delivery</th>
+                    <th className="py-2.5 px-2.5 border border-slate-700 text-right">Qty</th>
                     <th className="py-2.5 px-2.5 border border-slate-700 text-right">Rate (₹)</th>
                     <th className="py-2.5 px-2.5 border border-slate-700 text-right">Dev (₹)</th>
                     <th className="py-2.5 px-2.5 border border-slate-700 text-right">GST %</th>
@@ -1110,8 +1328,10 @@ export default function PurchaseOrdersModule({
                       <tr key={idx} className={idx % 2 === 1 ? 'bg-slate-50' : 'bg-white'}>
                         <td className="py-2.5 px-2.5 border border-slate-200 text-slate-500 tabular-nums">{idx + 1}</td>
                         <td className="py-2.5 px-2.5 border border-slate-200 font-semibold text-slate-900">{it.medicine}</td>
+                        <td className="py-2.5 px-2.5 border border-slate-200 text-slate-700 tabular-nums whitespace-nowrap">
+                          {it.expectedDeliveryDate || printPo.expectedDeliveryDate || '—'}
+                        </td>
                         <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">{it.qtyOrdered}</td>
-                        <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">{it.qtyDelivered || 0}</td>
                         <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">₹{Number(it.rate || 0).toLocaleString('en-IN')}</td>
                         <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">₹{dev.toLocaleString('en-IN')}</td>
                         <td className="py-2.5 px-2.5 border border-slate-200 text-right tabular-nums">{medGstPct}%{dev > 0 ? ` / ${devGstPct}%` : ''}</td>
