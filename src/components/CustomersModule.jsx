@@ -17,6 +17,7 @@ import {
   StickyNote,
   UserCheck,
   FileText,
+  MapPin,
 } from 'lucide-react';
 import { db } from '../firebase';
 import { uploadCustomerDoc, deleteCustomerDoc } from '../services/customerDocs';
@@ -47,6 +48,13 @@ function getDealDisplay(c) {
   return '';
 }
 
+function formatLocationLine(c) {
+  const cityState = [c.city, c.state].filter((v) => v && String(v).trim()).join(', ');
+  const pin = c.pincode && String(c.pincode).trim() ? String(c.pincode).trim() : '';
+  if (cityState && pin) return `${cityState} - ${pin}`;
+  return cityState || pin;
+}
+
 export default function CustomersModule({ companyId, isMaster, canWrite, notify }) {
   const activeCompany = companyId === 'both' ? 'trubeca' : companyId;
   const [customers, setCustomers] = useState([]);
@@ -60,7 +68,10 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
     salesExecutiveId: '',
     salesExecutive: '',
     email: '',
+    address: '',
     city: '',
+    state: '',
+    pincode: '',
     dealGiven: '',
     gstNo: '',
     dlNo: '',
@@ -113,7 +124,10 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
       salesExecutiveId: '',
       salesExecutive: '',
       email: '',
+      address: '',
       city: '',
+      state: '',
+      pincode: '',
       dealGiven: '',
       gstNo: '',
       dlNo: '',
@@ -134,7 +148,10 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
       salesExecutiveId: c.salesExecutiveId || '',
       salesExecutive: c.salesExecutive || '',
       email: c.email || '',
+      address: c.address || '',
       city: c.city || '',
+      state: c.state || '',
+      pincode: c.pincode || '',
       dealGiven: getDealDisplay(c),
       gstNo: c.gstNo || '',
       dlNo: c.dlNo || '',
@@ -164,7 +181,10 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
       salesExecutiveId: form.salesExecutiveId || '',
       salesExecutive: form.salesExecutive || '',
       email: form.email.trim(),
+      address: form.address.trim(),
       city: form.city.trim(),
+      state: form.state.trim(),
+      pincode: form.pincode.trim(),
       dealGiven: form.dealGiven.trim(),
       gstNo: form.gstNo.trim(),
       dlNo: form.dlNo.trim(),
@@ -236,7 +256,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
     const contactText = normalizeContacts(c)
       .map((x) => `${x.label} ${x.phone}`)
       .join(' ');
-    return `${c.customerCode || ''} ${c.name || ''} ${c.salesExecutive || ''} ${getDealDisplay(c)} ${c.email || ''} ${contactText} ${c.city || ''} ${c.gstNo || ''} ${c.panNo || ''} ${c.notes || ''}`
+    return `${c.customerCode || ''} ${c.name || ''} ${c.salesExecutive || ''} ${getDealDisplay(c)} ${c.email || ''} ${contactText} ${c.address || ''} ${c.city || ''} ${c.state || ''} ${c.pincode || ''} ${c.gstNo || ''} ${c.panNo || ''} ${c.notes || ''}`
       .toLowerCase()
       .includes(search.toLowerCase());
   });
@@ -275,7 +295,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search ID, customer, sales exec, deal, GST..."
+            placeholder="Search ID, customer, city, pin, GST..."
             className="w-full rounded-2xl bg-slate-900/90 border border-white/10 pl-10 pr-4 py-2.5 text-sm focus:border-emerald-500 outline-none"
           />
         </div>
@@ -293,7 +313,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
         <table className="w-full text-sm text-left">
           <thead className="bg-slate-950/60 text-slate-400 text-[11px] uppercase tracking-wider border-b border-white/5">
             <tr>
-              <th className="px-4 py-3.5">Customer, ID & Notes</th>
+              <th className="px-4 py-3.5">Customer, Address & Notes</th>
               <th className="px-4 py-3.5">Sales Executive</th>
               <th className="px-4 py-3.5">Contacts & Email</th>
               <th className="px-3 py-3.5">Deal Given</th>
@@ -307,6 +327,7 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
               const displayId = c.customerCode || `ID-${c.id.slice(0, 6).toUpperCase()}`;
               const docsList = getAllDocs(c);
               const dealText = getDealDisplay(c);
+              const locLine = formatLocationLine(c);
               return (
                 <tr key={c.id} className="hover:bg-white/[0.03] transition">
                   <td className="px-4 py-3 max-w-md">
@@ -316,8 +337,16 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
                       </span>
                       <span className="font-semibold text-white">{c.name}</span>
                     </div>
+                    {(c.address || locLine) && (
+                      <div className="text-[11px] text-slate-300 mt-1 flex items-start gap-1">
+                        <MapPin className="w-3 h-3 text-slate-500 shrink-0 mt-0.5" />
+                        <div className="leading-snug">
+                          {c.address && <div>{c.address}</div>}
+                          {locLine && <div className="text-slate-400">{locLine}</div>}
+                        </div>
+                      </div>
+                    )}
                     <div className="text-[11px] text-slate-400 mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
-                      {c.city && <span>{c.city}</span>}
                       {c.gstNo && <span className="font-mono text-slate-300">GST: {c.gstNo}</span>}
                       {c.dlNo && <span className="font-mono">DL: {c.dlNo}</span>}
                       {c.fssaiNo && <span className="font-mono">FSSAI: {c.fssaiNo}</span>}
@@ -472,10 +501,22 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
                   ))}
                 </select>
               </div>
-              <input required placeholder="Party / Company Name *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sm:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
+              <input
+                required
+                placeholder="Party / Company Name *"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                className="sm:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm"
+              />
               <div className="relative">
                 <Mail className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-3.5" />
-                <input type="email" placeholder="Customer Email ID" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full rounded-xl bg-slate-950 border border-white/10 pl-9 pr-3.5 py-2.5 text-sm" />
+                <input
+                  type="email"
+                  placeholder="Customer Email ID"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  className="w-full rounded-xl bg-slate-950 border border-white/10 pl-9 pr-3.5 py-2.5 text-sm"
+                />
               </div>
               <div className="relative">
                 <Tag className="w-3.5 h-3.5 text-amber-400 absolute left-3 top-3.5" />
@@ -487,12 +528,42 @@ export default function CustomersModule({ companyId, isMaster, canWrite, notify 
                   className="w-full rounded-xl bg-slate-950 border border-white/10 pl-9 pr-3.5 py-2.5 text-sm"
                 />
               </div>
-              <input placeholder="City / State" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm" />
+
+              {/* Separate Address, City, State & Pin Code */}
+              <input
+                placeholder="Full Address (Shop / Plot / Street / Area)"
+                value={form.address}
+                onChange={(e) => setForm({ ...form, address: e.target.value })}
+                className="sm:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm"
+              />
+              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  placeholder="City"
+                  value={form.city}
+                  onChange={(e) => setForm({ ...form, city: e.target.value })}
+                  className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm"
+                />
+                <input
+                  placeholder="State"
+                  value={form.state}
+                  onChange={(e) => setForm({ ...form, state: e.target.value })}
+                  className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm"
+                />
+                <input
+                  placeholder="Pin Code"
+                  inputMode="numeric"
+                  maxLength={10}
+                  value={form.pincode}
+                  onChange={(e) => setForm({ ...form, pincode: e.target.value })}
+                  className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono"
+                />
+              </div>
+
               <input placeholder="GST Number" value={form.gstNo} onChange={(e) => setForm({ ...form, gstNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono" />
               <input placeholder="Drug License (DL) No." value={form.dlNo} onChange={(e) => setForm({ ...form, dlNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono" />
               <input placeholder="FSSAI License No." value={form.fssaiNo} onChange={(e) => setForm({ ...form, fssaiNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono" />
               <input placeholder="PAN Card Number (e.g. ABCDE1234F)" value={form.panNo} onChange={(e) => setForm({ ...form, panNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono uppercase" />
-              <input placeholder="Govt ID Number" value={form.aadhaarNo} onChange={(e) => setForm({ ...form, aadhaarNo: e.target.value })} className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono" />
+              <input placeholder="Govt ID Number" value={form.aadhaarNo} onChange={(e) => setForm({ ...form, aadhaarNo: e.target.value })} className="sm:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm font-mono" />
               <div className="sm:col-span-2">
                 <label className="block text-[11px] text-slate-400 mb-1">Customer Notes</label>
                 <textarea
