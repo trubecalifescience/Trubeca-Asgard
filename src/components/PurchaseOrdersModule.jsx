@@ -16,6 +16,7 @@ import {
   Printer,
   Send,
   Pill,
+  PackageCheck,
 } from 'lucide-react';
 import { db } from '../firebase';
 import { SEED_MEDICINES } from '../data/seedMedicines';
@@ -66,6 +67,7 @@ const emptyItem = () => ({
   devGstRate: 18,
   expectedDeliveryDate: '',
   shipped: false,
+  delivered: false,
 });
 
 function calcSingleItemTotal(it) {
@@ -145,7 +147,6 @@ function getElapsedBadgeProps(days, isClosed) {
       },
     };
   }
-  // Smooth daily red escalation from Day 1 up to Day 30+
   const intensity = Math.min(1, days / 30);
   const bgAlpha = (0.12 + intensity * 0.78).toFixed(2);
   const borderAlpha = (0.30 + intensity * 0.68).toFixed(2);
@@ -167,16 +168,69 @@ function getElapsedBadgeProps(days, isClosed) {
 }
 
 function pickPrimaryExpectedDate(items, fallbackDate = '') {
-  const unshippedDates = (items || [])
-    .filter((i) => !i.shipped && i.expectedDeliveryDate)
+  const openDates = (items || [])
+    .filter((i) => !i.delivered && !i.shipped && i.expectedDeliveryDate)
     .map((i) => i.expectedDeliveryDate)
     .sort();
-  if (unshippedDates.length > 0) return unshippedDates[0];
+  if (openDates.length > 0) return openDates[0];
+  const undeliveredDates = (items || [])
+    .filter((i) => !i.delivered && i.expectedDeliveryDate)
+    .map((i) => i.expectedDeliveryDate)
+    .sort();
+  if (undeliveredDates.length > 0) return undeliveredDates[0];
   const allDates = (items || [])
     .filter((i) => i.expectedDeliveryDate)
     .map((i) => i.expectedDeliveryDate)
     .sort();
   return allDates[0] || fallbackDate || '';
+}
+
+function derivePoStatusFromItems(items, currentStatus, prevStatus) {
+  if (currentStatus === 'Cancelled') return 'Cancelled';
+  const total = items.length;
+  if (total === 0) return currentStatus || 'Pending';
+  const deliveredCount = items.filter((it) => Boolean(it.delivered)).length;
+  const shippedCount = items.filter((it) => Boolean(it.shipped || it.delivered)).length;
+
+  if (deliveredCount === total) return 'Delivered';
+  if (deliveredCount > 0) return 'Partial';
+  if (shippedCount === total) return 'Shipped';
+  if (shippedCount > 0) return 'Partial';
+  if (prevStatus && !['Shipped', 'Partial', 'Delivered'].includes(prevStatus)) {
+    return prevStatus;
+  }
+  return 'Pending';
+}
+
+function normalizePoItems(po) {
+  if (Array.isArray(po.items) && po.items.length > 0) {
+    return po.items.map((it) => ({
+      medicine: it.medicine || 'Item',
+      qtyOrdered: Number(it.qtyOrdered || 0),
+      qtyDelivered: Number(it.qtyDelivered || 0),
+      rate: Number(it.rate || 0),
+      devCharge: Number(it.devCharge || 0),
+      gstRate: Number(it.gstRate ?? 0),
+      devGstRate: Number(it.devGstRate ?? 0),
+      expectedDeliveryDate: it.expectedDeliveryDate || po.expectedDeliveryDate || '',
+      shipped: Boolean(it.shipped),
+      delivered: Boolean(it.delivered || po.status === 'Delivered'),
+    }));
+  }
+  return [
+    {
+      medicine: po.medicine || 'Item',
+      qtyOrdered: Number(po.qtyOrdered || 0),
+      qtyDelivered: Number(po.qtyDelivered || 0),
+      rate: Number(po.rate || 0),
+      devCharge: Number(po.devCharge || 0),
+      gstRate: Number(po.gstRate ?? 0),
+      devGstRate: Number(po.devGstRate ?? 0),
+      expectedDeliveryDate: po.expectedDeliveryDate || '',
+      shipped: Boolean(po.shipped),
+      delivered: Boolean(po.status === 'Delivered'),
+    },
+  ];
 }
 
 export default function PurchaseOrdersModule({
@@ -324,6 +378,7 @@ export default function PurchaseOrdersModule({
             devGstRate: it.devGstRate ?? it.gstRate ?? 18,
             expectedDeliveryDate: it.expectedDeliveryDate || po.expectedDeliveryDate || '',
             shipped: Boolean(it.shipped),
+            delivered: Boolean(it.delivered || po.status === 'Delivered'),
           }))
         : [
             {
@@ -336,6 +391,7 @@ export default function PurchaseOrdersModule({
               devGstRate: po.devGstRate ?? po.gstRate ?? 18,
               expectedDeliveryDate: po.expectedDeliveryDate || '',
               shipped: Boolean(po.shipped),
+              delivered: Boolean(po.status === 'Delivered'),
             },
           ];
     const payments = Array.isArray(po.payments)
@@ -393,6 +449,9 @@ export default function PurchaseOrdersModule({
           updated.rate = String(autoRate);
         }
       }
+      if (field === 'delivered') {
+        updated.qtyDelivered = val ? String(it.qtyOrdered || 0) : '0';
+      }
       return updated;
     });
     setForm({ ...form, items: next });
@@ -409,37 +468,12 @@ export default function PurchaseOrdersModule({
 
   // Toggle Ship / Unship for an individual medicine line item
   const handleToggleItemShip = async (po, itemIdx) => {
-    const existingItems =
-      Array.isArray(po.items) && po.items.length > 0
-        ? po.items
-        : [
-            {
-              medicine: po.medicine || 'Item',
-              qtyOrdered: Number(po.qtyOrdered || 0),
-              qtyDelivered: Number(po.qtyDelivered || 0),
-              rate: Number(po.rate || 0),
-              devCharge: Number(po.devCharge || 0),
-              gstRate: Number(po.gstRate ?? 0),
-              devGstRate: Number(po.devGstRate ?? 0),
-              expectedDeliveryDate: po.expectedDeliveryDate || '',
-              shipped: Boolean(po.shipped),
-            },
-          ];
-
+    const existingItems = normalizePoItems(po);
     const nextItems = existingItems.map((it, i) =>
       i === itemIdx ? { ...it, shipped: !Boolean(it.shipped) } : it
     );
-    const shippedCount = nextItems.filter((it) => it.shipped).length;
-    const allShipped = shippedCount === nextItems.length;
-    const someShipped = shippedCount > 0 && shippedCount < nextItems.length;
-
-    let nextStatus = po.status || 'Pending';
-    if (po.status !== 'Delivered' && po.status !== 'Cancelled') {
-      if (allShipped) nextStatus = 'Shipped';
-      else if (someShipped) nextStatus = 'Partial';
-      else nextStatus = po.prevStatus && po.prevStatus !== 'Shipped' && po.prevStatus !== 'Partial' ? po.prevStatus : 'Pending';
-    }
-
+    const nextStatus = derivePoStatusFromItems(nextItems, po.status, po.prevStatus);
+    const allShipped = nextItems.length > 0 && nextItems.every((it) => it.shipped || it.delivered);
     const nextExpected = pickPrimaryExpectedDate(nextItems, po.expectedDeliveryDate);
     const toggledItem = nextItems[itemIdx];
 
@@ -459,6 +493,39 @@ export default function PurchaseOrdersModule({
     );
   };
 
+  // Toggle Delivered / Undelivered for an individual medicine line item
+  const handleToggleItemDeliver = async (po, itemIdx) => {
+    const existingItems = normalizePoItems(po);
+    const nextItems = existingItems.map((it, i) => {
+      if (i !== itemIdx) return it;
+      const nextDel = !Boolean(it.delivered);
+      return {
+        ...it,
+        delivered: nextDel,
+        qtyDelivered: nextDel ? Number(it.qtyOrdered || 0) : 0,
+        deliveredAt: nextDel ? new Date().toISOString() : null,
+      };
+    });
+    const nextStatus = derivePoStatusFromItems(nextItems, po.status, po.prevStatus);
+    const allShipped = nextItems.length > 0 && nextItems.every((it) => it.shipped || it.delivered);
+    const nextExpected = pickPrimaryExpectedDate(nextItems, po.expectedDeliveryDate);
+    const toggledItem = nextItems[itemIdx];
+
+    await updateDoc(doc(db, 'companies', activeCompany, 'purchaseOrders', po.id), {
+      items: nextItems,
+      shipped: allShipped,
+      prevStatus: po.prevStatus || po.status || 'Pending',
+      status: nextStatus,
+      expectedDeliveryDate: nextExpected,
+      updatedAt: new Date().toISOString(),
+    });
+    notify?.(
+      toggledItem.delivered
+        ? `${toggledItem.medicine} (${po.poNumber}) marked Delivered`
+        : `${toggledItem.medicine} (${po.poNumber}) marked Undelivered`
+    );
+  };
+
   const handleToggleSent = async (po) => {
     const nextVal = !Boolean(po.sentOnPortal);
     await updateDoc(doc(db, 'companies', activeCompany, 'purchaseOrders', po.id), {
@@ -471,21 +538,34 @@ export default function PurchaseOrdersModule({
 
   const handleSave = async (e) => {
     e.preventDefault();
-    const cleanedItems = form.items.map((it) => ({
-      medicine: it.medicine,
-      qtyOrdered: Number(it.qtyOrdered || 0),
-      qtyDelivered: Number(it.qtyDelivered || 0),
-      rate: Number(it.rate || 0),
-      devCharge: Number(it.devCharge || 0),
-      gstRate: Number(it.gstRate ?? 0),
-      devGstRate: Number(it.devGstRate ?? 0),
-      expectedDeliveryDate: it.expectedDeliveryDate || '',
-      shipped: Boolean(it.shipped),
-    }));
+    const cleanedItems = form.items.map((it) => {
+      const isDel = Boolean(it.delivered);
+      return {
+        medicine: it.medicine,
+        qtyOrdered: Number(it.qtyOrdered || 0),
+        qtyDelivered: isDel ? Number(it.qtyOrdered || 0) : Number(it.qtyDelivered || 0),
+        rate: Number(it.rate || 0),
+        devCharge: Number(it.devCharge || 0),
+        gstRate: Number(it.gstRate ?? 0),
+        devGstRate: Number(it.devGstRate ?? 0),
+        expectedDeliveryDate: it.expectedDeliveryDate || '',
+        shipped: Boolean(it.shipped),
+        delivered: isDel,
+      };
+    });
     const { subtotal, devTotal, gstTotal, total: totalAmount } = calcItemsBreakdown(cleanedItems);
     const advancePaid = calcPaid(form.payments);
-    const allItemsShipped = cleanedItems.length > 0 && cleanedItems.every((i) => i.shipped);
-    const isShipped = form.status === 'Shipped' || allItemsShipped;
+    const allItemsShipped = cleanedItems.length > 0 && cleanedItems.every((i) => i.shipped || i.delivered);
+    const allItemsDelivered = cleanedItems.length > 0 && cleanedItems.every((i) => i.delivered);
+    const someItemsDelivered = cleanedItems.some((i) => i.delivered);
+
+    let finalStatus = form.status;
+    if (finalStatus !== 'Cancelled') {
+      if (allItemsDelivered) finalStatus = 'Delivered';
+      else if (someItemsDelivered && finalStatus === 'Pending') finalStatus = 'Partial';
+    }
+
+    const isShipped = finalStatus === 'Shipped' || allItemsShipped;
     const primaryExpectedDate = pickPrimaryExpectedDate(cleanedItems);
 
     const payload = {
@@ -495,7 +575,7 @@ export default function PurchaseOrdersModule({
       supplierName: form.supplierName,
       orderDate: form.orderDate,
       expectedDeliveryDate: primaryExpectedDate,
-      status: form.status,
+      status: finalStatus,
       shipped: isShipped,
       sentOnPortal: Boolean(form.sentOnPortal),
       notes: form.notes,
@@ -555,23 +635,7 @@ export default function PurchaseOrdersModule({
       const matchesStatus = statusFilter === 'All' || (p.status || 'Pending') === statusFilter;
       if (!matchesStatus) return;
 
-      const items =
-        Array.isArray(p.items) && p.items.length > 0
-          ? p.items
-          : [
-              {
-                medicine: p.medicine || '—',
-                qtyOrdered: Number(p.qtyOrdered || 0),
-                qtyDelivered: Number(p.qtyDelivered || 0),
-                rate: Number(p.rate || 0),
-                devCharge: Number(p.devCharge || 0),
-                gstRate: Number(p.gstRate ?? 0),
-                devGstRate: Number(p.devGstRate ?? 0),
-                expectedDeliveryDate: p.expectedDeliveryDate || '',
-                shipped: Boolean(p.shipped),
-              },
-            ];
-
+      const items = normalizePoItems(p);
       const poHeaderMatches =
         !q ||
         `${p.poNumber || ''} ${p.supplierCode || ''} ${p.supplierName || ''}`
@@ -683,7 +747,8 @@ export default function PurchaseOrdersModule({
               <th className="px-4 py-3.5">Expected Delivery</th>
               <th className="px-4 py-3.5 text-right">Item Total & PO Payment</th>
               <th className="px-4 py-3.5">Status</th>
-              {isMaster && <th className="px-3 py-3.5 text-center">Ship Item</th>}
+              {isMaster && <th className="px-3 py-3.5 text-center">Ship</th>}
+              {isMaster && <th className="px-3 py-3.5 text-center">Delivered</th>}
               {isMaster && <th className="px-3 py-3.5 text-center">Sent</th>}
               {isMaster && <th className="px-4 py-3.5 text-right">Actions</th>}
             </tr>
@@ -699,7 +764,8 @@ export default function PurchaseOrdersModule({
 
               const orderDateStr = p.orderDate || p.createdAt?.slice(0, 10) || '';
               const daysElapsed = getDaysSinceOrder(orderDateStr);
-              const isClosed = p.status === 'Delivered' || p.status === 'Cancelled';
+              const isItemDelivered = Boolean(item.delivered || p.status === 'Delivered');
+              const isClosed = isItemDelivered || p.status === 'Cancelled';
               const elapsedBadge = getElapsedBadgeProps(daysElapsed, isClosed);
 
               const itemExpDate = item.expectedDeliveryDate || p.expectedDeliveryDate || '';
@@ -710,7 +776,14 @@ export default function PurchaseOrdersModule({
                 !isClosed &&
                 !itemShipped;
 
-              const effectiveRowStatus = itemShipped && !isClosed ? 'Shipped' : p.status || 'Pending';
+              const effectiveRowStatus =
+                p.status === 'Cancelled'
+                  ? 'Cancelled'
+                  : isItemDelivered
+                  ? 'Delivered'
+                  : itemShipped
+                  ? 'Shipped'
+                  : p.status || 'Pending';
               const rowClass = STATUS_ROW_STYLE[effectiveRowStatus] || STATUS_ROW_STYLE.Pending;
 
               return (
@@ -804,7 +877,12 @@ export default function PurchaseOrdersModule({
                       <span className={`text-xs border rounded-full px-2.5 py-1 font-semibold ${STATUS_BADGE[p.status] || STATUS_BADGE.Pending}`}>
                         {p.status || 'Pending'}
                       </span>
-                      {item.shipped && p.status !== 'Shipped' && p.status !== 'Delivered' && (
+                      {isItemDelivered && p.status !== 'Delivered' && (
+                        <span className="text-[10px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 px-2 py-0.5 rounded-full">
+                          Item Delivered
+                        </span>
+                      )}
+                      {!isItemDelivered && item.shipped && p.status !== 'Shipped' && (
                         <span className="text-[10px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 px-2 py-0.5 rounded-full">
                           Item Shipped
                         </span>
@@ -830,6 +908,31 @@ export default function PurchaseOrdersModule({
                         ) : (
                           <>
                             <Truck className="w-3.5 h-3.5" /> Ship
+                          </>
+                        )}
+                      </button>
+                    </td>
+                  )}
+
+                  {/* Per-Medicine Deliver / Delivered */}
+                  {isMaster && (
+                    <td className="px-3 py-3.5 text-center whitespace-nowrap">
+                      <button
+                        onClick={() => handleToggleItemDeliver(p, itemIdx)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                          isItemDelivered
+                            ? 'bg-emerald-500/30 hover:bg-amber-500/25 text-emerald-100 border-emerald-400/60'
+                            : 'bg-slate-950/60 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/35'
+                        }`}
+                        title={isItemDelivered ? 'Click to undo delivered' : 'Mark this medicine delivered'}
+                      >
+                        {isItemDelivered ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Delivered
+                          </>
+                        ) : (
+                          <>
+                            <PackageCheck className="w-3.5 h-3.5" /> Deliver
                           </>
                         )}
                       </button>
@@ -889,7 +992,7 @@ export default function PurchaseOrdersModule({
             })}
             {expandedRows.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-4 py-10 text-center text-slate-500 text-xs">
+                <td colSpan={9} className="px-4 py-10 text-center text-slate-500 text-xs">
                   No purchase orders match this view. Click <strong>New Purchase Order</strong> to create one.
                 </td>
               </tr>
@@ -1087,7 +1190,7 @@ export default function PurchaseOrdersModule({
                           className="w-full rounded-xl bg-slate-900 border border-white/10 focus:border-emerald-500 outline-none px-3 py-2 text-xs"
                         />
                       </div>
-                      <div className="col-span-6 sm:col-span-3">
+                      <div className="col-span-6 sm:col-span-2">
                         <label className="block text-[10px] text-slate-400 mb-1">Dev Charge (₹)</label>
                         <input
                           type="number"
@@ -1110,8 +1213,8 @@ export default function PurchaseOrdersModule({
                           ))}
                         </select>
                       </div>
-                      <div className="col-span-12 sm:col-span-3 flex items-center justify-between sm:justify-end gap-2">
-                        <span className="text-xs font-bold text-emerald-400 tabular-nums">
+                      <div className="col-span-12 sm:col-span-4 flex flex-wrap items-center justify-between sm:justify-end gap-1.5">
+                        <span className="text-xs font-bold text-emerald-400 tabular-nums mr-1">
                           ₹{linePreview.total.toLocaleString('en-IN')}
                         </span>
                         <button
@@ -1124,6 +1227,17 @@ export default function PurchaseOrdersModule({
                           }`}
                         >
                           {it.shipped ? 'Shipped' : 'Ship'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateItem(idx, 'delivered', !it.delivered)}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition ${
+                            it.delivered
+                              ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50'
+                              : 'bg-slate-900 text-slate-400 border-white/10 hover:text-emerald-300'
+                          }`}
+                        >
+                          {it.delivered ? 'Delivered' : 'Deliver'}
                         </button>
                         {form.items.length > 1 && (
                           <button
