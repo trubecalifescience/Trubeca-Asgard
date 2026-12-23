@@ -3,6 +3,7 @@ import { signOut } from 'firebase/auth';
 import {
   LayoutDashboard,
   Users,
+  UserCheck,
   Pill,
   Truck,
   Package,
@@ -18,6 +19,7 @@ import LoginGate from './components/LoginGate';
 import CompanySelector from './components/CompanySelector';
 import DashboardModule from './components/DashboardModule';
 import CustomersModule from './components/CustomersModule';
+import EmployeesModule from './components/EmployeesModule';
 import MedicinesModule from './components/MedicinesModule';
 import SuppliersModule from './components/SuppliersModule';
 import PurchaseOrdersModule from './components/PurchaseOrdersModule';
@@ -104,6 +106,7 @@ export default function App() {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, show: showDashboard },
     { id: 'pos', label: 'POs & Costs', icon: Package, show: showPurchaseOrders },
     { id: 'customers', label: 'Customers & Docs', icon: Users, show: showCustomers },
+    { id: 'employees', label: 'Employees', icon: UserCheck, show: showCustomers || isMaster },
     { id: 'medicines', label: 'Medicines', icon: Pill, show: showMedicines },
     { id: 'suppliers', label: 'Suppliers', icon: Truck, show: showSuppliers },
     { id: 'team', label: 'Team & Access', icon: Shield, show: isMaster },
@@ -115,7 +118,6 @@ export default function App() {
     <div className="min-h-screen bg-[#060913] text-slate-100 flex flex-col md:flex-row relative">
       <div className={`pointer-events-none fixed inset-0 bg-gradient-to-br ${theme.glow}`} />
 
-      {/* Sidebar */}
       <aside className="relative z-10 w-full md:w-64 bg-[#090e1c]/90 backdrop-blur-xl border-b md:border-b-0 md:border-r border-white/[0.06] p-4 flex flex-col gap-5 shrink-0 no-print">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
@@ -202,7 +204,6 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content */}
       <div className="relative z-10 flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-20 bg-[#060913]/80 backdrop-blur-xl border-b border-white/[0.06] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 no-print">
           <div className="flex items-center gap-2.5">
@@ -255,6 +256,9 @@ export default function App() {
                 notify={notify}
               />
             )}
+            {tab === 'employees' && (showCustomers || isMaster) && (
+              <EmployeesModule companyId={targetCompany} isMaster={isMaster} notify={notify} />
+            )}
             {tab === 'medicines' && showMedicines && (
               <MedicinesModule companyId={targetCompany} isMaster={isMaster} notify={notify} />
             )}
@@ -274,7 +278,6 @@ export default function App() {
         </main>
       </div>
 
-      {/* Toast Notification */}
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-2xl bg-slate-900 border border-emerald-500/40 px-4 py-3 text-xs font-semibold text-emerald-300 shadow-2xl no-print">
           <CheckCircle2 className="w-4 h-4 text-emerald-400" />
