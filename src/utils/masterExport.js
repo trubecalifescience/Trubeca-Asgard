@@ -45,6 +45,16 @@ function calcPoPaid(po) {
   return Number(po.advancePaid || 0);
 }
 
+function getDaysSinceOrder(dateStr) {
+  if (!dateStr) return 0;
+  const parts = String(dateStr).slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return 0;
+  const orderUtc = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.max(0, Math.floor((todayUtc - orderUtc) / 86400000));
+}
+
 function matchesSupplier(po, supplier) {
   const legacyIds = Array.isArray(supplier.legacyIds) ? supplier.legacyIds : [];
   if (po.supplierId) {
@@ -156,12 +166,16 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
     const fsMeds = medSnap.docs.map((d) => ({ id: d.id, _fromDb: true, ...d.data() }));
     const fsById = new Map(fsMeds.map((m) => [m.id, m]));
     const seedRaw = SEED_MEDICINES[comp.id] || [];
-    const mergedSeed = seedRaw.map((m, idx) => {
+    const mergedSeed = [];
+    seedRaw.forEach((m, idx) => {
       const seedId = `seed_${comp.id}_${idx}`;
       const override = fsById.get(seedId);
-      return override ? { ...m, ...override, id: seedId, _isSeed: true } : { id: seedId, _isSeed: true, ...m };
+      if (override?.deleted) return;
+      mergedSeed.push(override ? { ...m, ...override, id: seedId, _isSeed: true } : { id: seedId, _isSeed: true, ...m });
     });
-    const customOnly = fsMeds.filter((m) => !String(m.id).startsWith(`seed_${comp.id}_`));
+    const customOnly = fsMeds.filter(
+      (m) => !String(m.id).startsWith(`seed_${comp.id}_`) && !m.deleted
+    );
     allData[comp.id].medicines = [...customOnly, ...mergedSeed];
   }
 
@@ -174,7 +188,6 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
   allData.users = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   allData.invites = invitesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-  // Collect all photos & documents to download
   const mediaQueue = [];
   for (const comp of COMPANIES) {
     allData[comp.id].customers.forEach((c) => {
@@ -236,7 +249,7 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
     { header: 'Total Due (₹)', key: 'due', width: 18 },
     { header: 'Customers', key: 'customers', width: 14 },
     { header: 'Suppliers (Shared)', key: 'suppliers', width: 18 },
-    { header: 'Employees', key: 'employees', width: 14 },
+    { header: 'Sales Executives', key: 'employees', width: 16 },
     { header: 'Medicines', key: 'medicines', width: 14 },
     { header: 'Photos & Docs', key: 'media', width: 16 },
   ];
@@ -300,7 +313,7 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
     { header: 'Supplier ID', key: 'supplierCode', width: 16 },
     { header: 'Supplier Name', key: 'supplierName', width: 26 },
     { header: 'Order Date', key: 'orderDate', width: 14 },
-    { header: 'Expected Delivery', key: 'expectedDeliveryDate', width: 18 },
+    { header: 'Days Since Order', key: 'daysElapsed', width: 16 },
     { header: 'Status', key: 'status', width: 14 },
     { header: 'Shipped', key: 'shipped', width: 10 },
     { header: 'Sent on Portal', key: 'sentOnPortal', width: 14 },
@@ -314,14 +327,16 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
   ];
   styleHeaderRow(poSheet);
 
-  // 3. PO Line Items Sheet
+  // 3. PO Line Items Sheet (with per-medicine Expected Delivery & Days Elapsed)
   const poItemsSheet = wb.addWorksheet('PO Line Items');
   poItemsSheet.columns = [
     { header: 'Company', key: 'company', width: 22 },
     { header: 'PO Number', key: 'poNumber', width: 18 },
     { header: 'Supplier Name', key: 'supplierName', width: 24 },
     { header: 'Order Date', key: 'orderDate', width: 14 },
+    { header: 'Days Since Order', key: 'daysElapsed', width: 16 },
     { header: 'Medicine', key: 'medicine', width: 28 },
+    { header: 'Expected Delivery', key: 'expectedDeliveryDate', width: 18 },
     { header: 'Qty Ordered', key: 'qtyOrdered', width: 13 },
     { header: 'Rate (₹)', key: 'rate', width: 12 },
     { header: 'Med GST %', key: 'gstRate', width: 12 },
@@ -349,13 +364,16 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
     allData[comp.id].pos.forEach((p) => {
       const bk = calcPoBreakdown(p);
       const paid = calcPoPaid(p);
+      const ordDate = p.orderDate || p.createdAt?.slice(0, 10) || '';
+      const daysElapsed = getDaysSinceOrder(ordDate);
+
       poSheet.addRow({
         company: comp.label,
         poNumber: p.poNumber || '',
         supplierCode: p.supplierCode || '',
         supplierName: p.supplierName || '',
-        orderDate: p.orderDate || p.createdAt?.slice(0, 10) || '',
-        expectedDeliveryDate: p.expectedDeliveryDate || '',
+        orderDate: ordDate,
+        daysElapsed,
         status: p.status || 'Pending',
         shipped: p.shipped || p.status === 'Shipped' ? 'Yes' : 'No',
         sentOnPortal: p.sentOnPortal ? 'Yes' : 'No',
@@ -379,8 +397,10 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
           company: comp.label,
           poNumber: p.poNumber || '',
           supplierName: p.supplierName || '',
-          orderDate: p.orderDate || p.createdAt?.slice(0, 10) || '',
+          orderDate: ordDate,
+          daysElapsed,
           medicine: it.medicine || '',
+          expectedDeliveryDate: it.expectedDeliveryDate || p.expectedDeliveryDate || '',
           qtyOrdered: Number(it.qtyOrdered || 0),
           rate: Number(it.rate || 0),
           gstRate: medGstPct,
@@ -406,7 +426,7 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
     });
   });
 
-  // 5. Customers Sheet
+  // 5. Customers Sheet (with separate Address, City, State, Pin Code)
   const custSheet = wb.addWorksheet('Customers');
   custSheet.columns = [
     { header: 'Company', key: 'company', width: 22 },
@@ -416,7 +436,10 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
     { header: 'Deal Given', key: 'dealGiven', width: 20 },
     { header: 'Contacts & Designations', key: 'contacts', width: 36 },
     { header: 'Email', key: 'email', width: 26 },
-    { header: 'City / Address', key: 'city', width: 24 },
+    { header: 'Address', key: 'address', width: 32 },
+    { header: 'City', key: 'city', width: 18 },
+    { header: 'State', key: 'state', width: 18 },
+    { header: 'Pin Code', key: 'pincode', width: 12 },
     { header: 'GST No.', key: 'gstNo', width: 20 },
     { header: 'Drug License No.', key: 'dlNo', width: 20 },
     { header: 'FSSAI No.', key: 'fssaiNo', width: 20 },
@@ -453,7 +476,10 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
         dealGiven: deal,
         contacts: formatContacts(c),
         email: c.email || '',
+        address: c.address || '',
         city: c.city || '',
+        state: c.state || '',
+        pincode: c.pincode || '',
         gstNo: c.gstNo || '',
         dlNo: c.dlNo || '',
         fssaiNo: c.fssaiNo || '',
@@ -490,7 +516,7 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
     });
   });
 
-  // 7. Shared Suppliers Sheet (both Trubeca & Asgard PO totals side by side)
+  // 7. Shared Suppliers Sheet
   const supSheet = wb.addWorksheet('Suppliers (Shared)');
   supSheet.columns = [
     { header: 'Supplier ID', key: 'supplierCode', width: 16 },
@@ -531,11 +557,11 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
     });
   });
 
-  // 8. Employees Sheet
-  const empSheet = wb.addWorksheet('Employees');
+  // 8. Sales Executives Sheet
+  const empSheet = wb.addWorksheet('Sales Executives');
   empSheet.columns = [
     { header: 'Company', key: 'company', width: 22 },
-    { header: 'Employee Name', key: 'name', width: 26 },
+    { header: 'Sales Executive Name', key: 'name', width: 26 },
     { header: 'Designation', key: 'designation', width: 22 },
     { header: 'Phone', key: 'phone', width: 18 },
     { header: 'Customers Brought', key: 'customersCount', width: 18 },
@@ -572,7 +598,6 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
     { header: 'Category', key: 'category', width: 20 },
     { header: 'MRP (₹)', key: 'mrp', width: 12 },
     { header: 'Trade Rate (₹)', key: 'rate', width: 14 },
-    { header: 'Source', key: 'source', width: 12 },
     { header: 'Photo Link', key: 'photoLink', width: 32 },
     { header: 'Photo Preview', key: 'preview', width: 20 },
   ];
@@ -589,7 +614,6 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
         category: m.category || '',
         mrp: Number(m.mrp || 0),
         rate: Number(m.rate || 0),
-        source: m._isSeed ? 'Catalog' : 'Custom',
         photoLink: m.photoUrl ? { text: 'Open Photo', hyperlink: m.photoUrl } : '',
         preview: '',
       });
@@ -602,7 +626,7 @@ export async function runMasterExport({ mode = 'xlsx', onProgress } = {}) {
           const imgId = wb.addImage({ buffer: fileData.buffer, extension: ext });
           row.height = 70;
           medSheet.addImage(imgId, {
-            tl: { col: 10.1, row: row.number - 0.9 },
+            tl: { col: 9.1, row: row.number - 0.9 },
             ext: { width: 84, height: 84 },
           });
         }
