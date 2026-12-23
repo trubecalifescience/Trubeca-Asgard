@@ -144,8 +144,10 @@ export default function PurchaseOrdersModule({
       list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
       setPos(list);
     });
-    const unsubSup = onSnapshot(collection(db, 'companies', activeCompany, 'suppliers'), (snap) => {
-      setSuppliers(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    const unsubSup = onSnapshot(collection(db, 'suppliers'), (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      setSuppliers(list);
     });
     const unsubMed = onSnapshot(collection(db, 'companies', activeCompany, 'medicines'), (snap) => {
       setCustomMeds(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
@@ -444,11 +446,12 @@ export default function PurchaseOrdersModule({
 
   const letterhead = COMPANY_LETTERHEAD[activeCompany] || COMPANY_LETTERHEAD.trubeca;
   const printSupplier = printPo
-    ? suppliers.find(
-        (s) =>
-          (printPo.supplierId && s.id === printPo.supplierId) ||
-          (s.name || '').trim().toLowerCase() === (printPo.supplierName || '').trim().toLowerCase()
-      )
+    ? suppliers.find((s) => {
+        const legacyIds = Array.isArray(s.legacyIds) ? s.legacyIds : [];
+        if (printPo.supplierId) return s.id === printPo.supplierId || legacyIds.includes(printPo.supplierId);
+        if (printPo.supplierCode && s.supplierCode) return s.supplierCode === printPo.supplierCode;
+        return (s.name || '').trim().toLowerCase() === (printPo.supplierName || '').trim().toLowerCase();
+      })
     : null;
   const printBreakdown = printPo ? calcItemsBreakdown(printPo.items || []) : { subtotal: 0, devTotal: 0, gstTotal: 0, total: 0 };
   const printPaid = printPo ? (Array.isArray(printPo.payments) ? calcPaid(printPo.payments) : Number(printPo.advancePaid || 0)) : 0;
@@ -706,7 +709,7 @@ export default function PurchaseOrdersModule({
                   {editingId ? `Edit Purchase Order • ${form.poNumber}` : 'Create New Purchase Order'}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Search supplier by name or ID, set separate Med & Dev GST %, track partial payments & portal dispatch.
+                  Search shared supplier by name or ID, set separate Med & Dev GST %, track partial payments & portal dispatch.
                 </p>
               </div>
               <button type="button" onClick={() => setModalOpen(false)} className="p-2 rounded-xl hover:bg-white/10 text-slate-400">
@@ -735,7 +738,7 @@ export default function PurchaseOrdersModule({
 
               <div className="lg:col-span-2">
                 <label className="block text-[11px] text-slate-400 mb-1">
-                  Supplier (Type to search by Name or ID) *
+                  Supplier (Shared — Type Name or ID) *
                 </label>
                 <input
                   required
