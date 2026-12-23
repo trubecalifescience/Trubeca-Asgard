@@ -12,9 +12,14 @@ import {
   Layers,
   Grid,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  FolderArchive,
+  X,
 } from 'lucide-react';
 import { auth } from './firebase';
 import { useAuthProfile } from './auth/useAuthProfile';
+import { runMasterExport } from './utils/masterExport';
 import LoginGate from './components/LoginGate';
 import CompanySelector from './components/CompanySelector';
 import DashboardModule from './components/DashboardModule';
@@ -54,6 +59,10 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [poDraftSupplier, setPoDraftSupplier] = useState(null);
 
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportStatus, setExportStatus] = useState('');
+
   const canSwitchCompany = isMaster || profile?.companyScope === 'both';
   const showDashboard = isMaster || Boolean(profile?.modules?.dashboard ?? true);
   const showCustomers = isMaster || Boolean(profile?.modules?.customers);
@@ -69,7 +78,29 @@ export default function App() {
 
   const notify = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2800);
+    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200);
+  };
+
+  const handleMasterExport = async (mode) => {
+    setExportBusy(true);
+    setExportStatus('Starting export...');
+    try {
+      const res = await runMasterExport({
+        mode,
+        onProgress: (msg) => setExportStatus(msg),
+      });
+      if (res.mediaFailedCount > 0) {
+        notify(`Export complete! (${res.mediaFailedCount} files linked via URL — enable Storage CORS to embed offline)`);
+      } else {
+        notify(mode === 'zip' ? 'Full Backup ZIP downloaded!' : 'Master Excel downloaded!');
+      }
+      setExportModalOpen(false);
+    } catch (err) {
+      alert(`Export failed: ${err?.message || 'Unexpected error'}`);
+    } finally {
+      setExportBusy(false);
+      setExportStatus('');
+    }
   };
 
   if (loading) {
@@ -192,15 +223,25 @@ export default function App() {
           })}
         </nav>
 
-        <div className="mt-auto hidden md:flex items-center justify-between pt-4 border-t border-white/[0.06]">
-          <div className="text-[11px] text-slate-400 truncate pr-2">{profile.email}</div>
-          <button
-            onClick={() => signOut(auth)}
-            className="p-2 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 transition"
-            title="Sign out"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+        <div className="mt-auto space-y-3 pt-4 border-t border-white/[0.06]">
+          {isMaster && (
+            <button
+              onClick={() => setExportModalOpen(true)}
+              className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 px-3.5 py-2.5 text-xs font-semibold transition"
+            >
+              <Download className="w-4 h-4" /> Master Excel Export
+            </button>
+          )}
+          <div className="hidden md:flex items-center justify-between">
+            <div className="text-[11px] text-slate-400 truncate pr-2">{profile.email}</div>
+            <button
+              onClick={() => signOut(auth)}
+              className="p-2 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 transition"
+              title="Sign out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -277,6 +318,67 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      {/* Master Export Modal */}
+      {exportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 no-print"
+          onClick={() => !exportBusy && setExportModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg glass-card rounded-3xl p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-white">Master Export (Both Companies)</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Exports all Trubeca & Asgard POs, Customers, Employees, Suppliers, Medicines, Team Access, and Photos.
+                </p>
+              </div>
+              {!exportBusy && (
+                <button
+                  onClick={() => setExportModalOpen(false)}
+                  className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {exportBusy ? (
+              <div className="rounded-2xl bg-slate-950/80 border border-emerald-500/30 p-5 text-center space-y-2">
+                <div className="text-sm font-semibold text-emerald-300 animate-pulse">{exportStatus}</div>
+                <p className="text-[11px] text-slate-400">Please keep this tab open until the download starts.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  onClick={() => handleMasterExport('xlsx')}
+                  className="rounded-2xl bg-slate-950/80 hover:bg-emerald-600/15 border border-white/10 hover:border-emerald-500/40 p-4 text-left space-y-2 transition"
+                >
+                  <FileSpreadsheet className="w-6 h-6 text-emerald-400" />
+                  <div className="text-sm font-bold text-white">Master Excel (.xlsx)</div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    10-sheet Excel workbook with embedded photo thumbnails & clickable links to every file.
+                  </p>
+                </button>
+
+                <button
+                  onClick={() => handleMasterExport('zip')}
+                  className="rounded-2xl bg-slate-950/80 hover:bg-sky-600/15 border border-white/10 hover:border-sky-500/40 p-4 text-left space-y-2 transition"
+                >
+                  <FolderArchive className="w-6 h-6 text-sky-400" />
+                  <div className="text-sm font-bold text-white">Full Backup (.zip)</div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Master Excel + every original customer PDF/photo & medicine photo organized in folders.
+                  </p>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-2xl bg-slate-900 border border-emerald-500/40 px-4 py-3 text-xs font-semibold text-emerald-300 shadow-2xl no-print">
