@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react';
-import { addDoc, collection, deleteDoc, doc, onSnapshot, updateDoc } from 'firebase/firestore';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  onSnapshot,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
 import {
   Plus,
   Trash2,
@@ -11,10 +20,10 @@ import {
   X,
   User,
   MapPin,
-  Package,
   FilePlus2,
   History,
   Pill,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { db } from '../firebase';
 
@@ -50,14 +59,48 @@ function getPoPaid(p) {
   return Number(p.advancePaid || 0);
 }
 
+function matchesSupplier(po, supplier) {
+  const legacyIds = Array.isArray(supplier.legacyIds) ? supplier.legacyIds : [];
+  if (po.supplierId) {
+    return po.supplierId === supplier.id || legacyIds.includes(po.supplierId);
+  }
+  if (po.supplierCode && supplier.supplierCode) {
+    return po.supplierCode === supplier.supplierCode;
+  }
+  return (po.supplierName || '').trim().toLowerCase() === (supplier.name || '').trim().toLowerCase();
+}
+
+function mergeContacts(aList, bList) {
+  const seen = new Set();
+  const out = [];
+  [...aList, ...bList].forEach((c) => {
+    const label = String(c?.label || '').trim();
+    const phone = String(c?.phone || '').trim();
+    if (!label && !phone) return;
+    const key = `${label.toLowerCase()}__${phone.replace(/\s+/g, '')}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ label, phone });
+    }
+  });
+  return out;
+}
+
 export default function SuppliersModule({ companyId, isMaster, notify, onCreatePo }) {
   const activeCompany = companyId === 'both' ? 'trubeca' : companyId;
+  const activeCompanyLabel = activeCompany === 'asgard' ? 'Asgard' : 'Trubeca';
+
   const [suppliers, setSuppliers] = useState([]);
   const [pos, setPos] = useState([]);
+  const [legacySuppliers, setLegacySuppliers] = useState({ trubeca: [], asgard: [] });
+  const [migrating, setMigrating] = useState(false);
+
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [selectedSupplier, setSelectedSupplier] = useState(null);
+  const [detailCompanyFilter, setDetailCompanyFilter] = useState('all');
+
   const [form, setForm] = useState({
     supplierCode: '',
     name: '',
@@ -69,30 +112,173 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
   });
 
   useEffect(() => {
-    const u1 = onSnapshot(collection(db, 'companies', activeCompany, 'suppliers'), (snap) => {
-      setSuppliers(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    });
-    const u2 = onSnapshot(collection(db, 'companies', activeCompany, 'purchaseOrders'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-      setPos(list);
-    });
-    return () => {
-      u1();
-      u2();
-    };
-  }, [activeCompany]);
+    const unsubs = [];
 
-  const generateSupplierCode = () => {
-    const prefix = activeCompany === 'asgard' ? 'ASG-SUP' : 'TRB-SUP';
-    const existingNums = suppliers
+    // Single shared suppliers directory for both Trubeca & Asgard
+    unsubs.push(
+      onSnapshot(collection(db, 'suppliers'), (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        setSuppliers(list);
+      })
+    );
+
+    // Fetch PO history across both companies for Master Admins (current company for employees)
+    const scopeList = isMaster ? ['trubeca', 'asgard'] : [activeCompany];
+    const poMap = {};
+    scopeList.forEach((cid) => {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'companies', cid, 'purchaseOrders'),
+          (snap) => {
+            poMap[cid] = snap.docs.map((d) => ({ id: `${cid}_${d.id}`, _company: cid, ...d.data() }));
+            const merged = Object.values(poMap).flat();
+            merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+            setPos(merged);
+          },
+          () => {
+            // Employee without PO read permission — skip PO history silently
+          }
+        )
+      );
+    });
+
+    // Detect legacy per-company suppliers so Master Admins can merge them in one click
+    if (isMaster) {
+      ['trubeca', 'asgard'].forEach((cid) => {
+        unsubs.push(
+          onSnapshot(
+            collection(db, 'companies', cid, 'suppliers'),
+            (snap) => {
+              const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+              setLegacySuppliers((prev) => ({ ...prev, [cid]: list }));
+            },
+            () => {}
+          )
+        );
+      });
+    }
+
+    return () => unsubs.forEach((u) => u());
+  }, [activeCompany, isMaster]);
+
+  const legacyCount = legacySuppliers.trubeca.length + legacySuppliers.asgard.length;
+
+  const generateSupplierCode = (existingList = suppliers) => {
+    const existingNums = existingList
       .map((s) => {
         const m = String(s.supplierCode || '').match(/(\d+)$/);
         return m ? parseInt(m[1], 10) : 0;
       })
       .filter((n) => !Number.isNaN(n));
-    const nextNum = Math.max(suppliers.length, ...existingNums, 0) + 1;
-    return `${prefix}-${String(nextNum).padStart(3, '0')}`;
+    const nextNum = Math.max(existingList.length, ...existingNums, 0) + 1;
+    return `SUP-${String(nextNum).padStart(3, '0')}`;
+  };
+
+  const handleMigrateLegacy = async () => {
+    setMigrating(true);
+    try {
+      const [sharedSnap, trbSnap, asgSnap] = await Promise.all([
+        getDocs(collection(db, 'suppliers')),
+        getDocs(collection(db, 'companies', 'trubeca', 'suppliers')),
+        getDocs(collection(db, 'companies', 'asgard', 'suppliers')),
+      ]);
+
+      const currentShared = sharedSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const byId = new Map(currentShared.map((s) => [s.id, s]));
+
+      const findCompatible = (candidate) => {
+        if (byId.has(candidate.id)) return byId.get(candidate.id);
+        const cName = (candidate.name || '').trim().toLowerCase();
+        const cGst = (candidate.gstNo || '').trim().toLowerCase();
+        if (!cName) return null;
+        return (
+          currentShared.find((s) => {
+            const sName = (s.name || '').trim().toLowerCase();
+            const sGst = (s.gstNo || '').trim().toLowerCase();
+            if (sName !== cName) return false;
+            // Same name & both have distinct GSTs -> keep separate; otherwise merge
+            if (cGst && sGst && cGst !== sGst) return false;
+            return true;
+          }) || null
+        );
+      };
+
+      const queues = [
+        ...trbSnap.docs.map((d) => ({ cid: 'trubeca', id: d.id, data: d.data() })),
+        ...asgSnap.docs.map((d) => ({ cid: 'asgard', id: d.id, data: d.data() })),
+      ];
+
+      let moved = 0;
+      let merged = 0;
+
+      for (const item of queues) {
+        const match = findCompatible({ id: item.id, ...item.data });
+        if (match) {
+          const combinedContacts = mergeContacts(
+            normalizeContacts(match),
+            normalizeContacts(item.data)
+          );
+          const primary = combinedContacts[0] || { label: '', phone: '' };
+          const nextLegacyIds = Array.from(new Set([...(match.legacyIds || []), item.id]));
+          const updated = {
+            ...match,
+            email: match.email || item.data.email || '',
+            address: match.address || item.data.address || '',
+            gstNo: match.gstNo || item.data.gstNo || '',
+            terms: match.terms || item.data.terms || '',
+            contacts: combinedContacts,
+            contact: primary.label,
+            phone: primary.phone,
+            legacyIds: nextLegacyIds,
+            updatedAt: new Date().toISOString(),
+          };
+          const { id: targetId, ...writeData } = updated;
+          await setDoc(doc(db, 'suppliers', targetId), writeData, { merge: true });
+          Object.assign(match, updated);
+          await deleteDoc(doc(db, 'companies', item.cid, 'suppliers', item.id));
+          merged += 1;
+        } else {
+          const cleanContacts = normalizeContacts(item.data).filter((c) => c.label?.trim() || c.phone?.trim());
+          const primary = cleanContacts[0] || { label: '', phone: '' };
+          const code = item.data.supplierCode || generateSupplierCode(currentShared);
+          const payload = {
+            supplierCode: code,
+            name: (item.data.name || '').trim(),
+            email: (item.data.email || '').trim(),
+            address: (item.data.address || '').trim(),
+            gstNo: (item.data.gstNo || '').trim(),
+            terms: (item.data.terms || '').trim(),
+            contacts: cleanContacts,
+            contact: primary.label,
+            phone: primary.phone,
+            legacyIds: [item.id],
+            migratedFrom: item.cid,
+            createdAt: item.data.createdAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+
+          let newId = item.id;
+          if (!byId.has(item.id)) {
+            await setDoc(doc(db, 'suppliers', item.id), payload);
+          } else {
+            const createdRef = await addDoc(collection(db, 'suppliers'), payload);
+            newId = createdRef.id;
+          }
+          const savedRecord = { id: newId, ...payload };
+          currentShared.push(savedRecord);
+          byId.set(newId, savedRecord);
+          await deleteDoc(doc(db, 'companies', item.cid, 'suppliers', item.id));
+          moved += 1;
+        }
+      }
+
+      notify?.(`Shared sync done: ${moved} moved, ${merged} merged`);
+    } catch (err) {
+      alert(`Migration failed: ${err?.message || 'Check Firestore rules'}`);
+    } finally {
+      setMigrating(false);
+    }
   };
 
   const openNew = () => {
@@ -149,33 +335,34 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
     };
 
     if (editingId) {
-      await updateDoc(doc(db, 'companies', activeCompany, 'suppliers', editingId), payload);
-      notify?.('Supplier updated');
+      await updateDoc(doc(db, 'suppliers', editingId), payload);
+      notify?.('Shared supplier updated (both companies)');
     } else {
-      await addDoc(collection(db, 'companies', activeCompany, 'suppliers'), {
+      await addDoc(collection(db, 'suppliers'), {
         ...payload,
         createdAt: new Date().toISOString(),
       });
-      notify?.('Supplier added');
+      notify?.('Shared supplier added (both companies)');
     }
     setModalOpen(false);
   };
 
-  const getSupplierPos = (supplier) => {
-    const targetName = (supplier.name || '').trim().toLowerCase();
-    return pos.filter(
-      (p) =>
-        (p.supplierId && p.supplierId === supplier.id) ||
-        (p.supplierCode && supplier.supplierCode && p.supplierCode === supplier.supplierCode) ||
-        (p.supplierName || '').trim().toLowerCase() === targetName
-    );
-  };
+  const getSupplierPos = (supplier, scope = 'all') =>
+    pos.filter((p) => (scope === 'all' || p._company === scope) && matchesSupplier(p, supplier));
 
-  const getStats = (supplier) => {
-    const matching = getSupplierPos(supplier);
+  const getStats = (supplier, scope = 'all') => {
+    const matching = getSupplierPos(supplier, scope);
     const total = matching.reduce((s, p) => s + getPoTotal(p), 0);
     const paid = matching.reduce((s, p) => s + getPoPaid(p), 0);
-    return { count: matching.length, total, paid, due: Math.max(0, Math.round((total - paid) * 100) / 100), pos: matching };
+    return {
+      count: matching.length,
+      trubecaCount: matching.filter((p) => p._company === 'trubeca').length,
+      asgardCount: matching.filter((p) => p._company === 'asgard').length,
+      total,
+      paid,
+      due: Math.max(0, Math.round((total - paid) * 100) / 100),
+      pos: matching,
+    };
   };
 
   const filtered = suppliers.filter((s) => {
@@ -187,11 +374,17 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
       .includes(search.toLowerCase());
   });
 
-  const detailStats = selectedSupplier ? getStats(selectedSupplier) : null;
+  const detailStats = selectedSupplier ? getStats(selectedSupplier, detailCompanyFilter) : null;
   const detailItems = selectedSupplier
     ? detailStats.pos.flatMap((p) => {
-        const items = Array.isArray(p.items) && p.items.length > 0 ? p.items : p.medicine ? [{ medicine: p.medicine, qtyOrdered: p.qtyOrdered, rate: p.rate, devCharge: p.devCharge, gstRate: p.gstRate }] : [];
+        const items =
+          Array.isArray(p.items) && p.items.length > 0
+            ? p.items
+            : p.medicine
+            ? [{ medicine: p.medicine, qtyOrdered: p.qtyOrdered, rate: p.rate, devCharge: p.devCharge, gstRate: p.gstRate }]
+            : [];
         return items.map((it) => ({
+          company: p._company,
           poNumber: p.poNumber,
           orderDate: p.orderDate || p.createdAt?.slice(0, 10) || '—',
           status: p.status || 'Pending',
@@ -202,35 +395,68 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
 
   return (
     <div className="space-y-4">
+      {/* Shared Directory Notice + Legacy Migration Banner */}
+      {isMaster && legacyCount > 0 && (
+        <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <ArrowRightLeft className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            <div className="text-xs">
+              <div className="font-bold text-amber-200">
+                Found {legacyCount} existing supplier{legacyCount === 1 ? '' : 's'} in old separate company folders
+              </div>
+              <p className="text-amber-100/80 mt-0.5">
+                Trubeca: {legacySuppliers.trubeca.length} • Asgard: {legacySuppliers.asgard.length}. Click merge to move them into the single shared directory (duplicates with the same name & GST merge automatically).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={migrating}
+            onClick={handleMigrateLegacy}
+            className="rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 px-4 py-2 text-xs font-bold disabled:opacity-60 shrink-0"
+          >
+            {migrating ? 'Merging...' : 'Merge into Shared Directory'}
+          </button>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative w-full sm:w-96">
-          <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by Unique ID, supplier name, phone, GST..."
-            className="w-full rounded-2xl bg-slate-900/90 border border-white/10 pl-10 pr-4 py-2.5 text-sm focus:border-emerald-500 outline-none"
-          />
+        <div className="flex flex-wrap items-center gap-2.5 flex-1">
+          <div className="relative w-full sm:w-96">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search shared suppliers by ID, name, phone, GST..."
+              className="w-full rounded-2xl bg-slate-900/90 border border-white/10 pl-10 pr-4 py-2.5 text-sm focus:border-emerald-500 outline-none"
+            />
+          </div>
+          <span className="text-[11px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 px-3 py-1.5 rounded-full whitespace-nowrap">
+            Shared • Trubeca & Asgard ({suppliers.length})
+          </span>
         </div>
         {isMaster && (
           <button
             onClick={openNew}
             className="flex items-center gap-1.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-emerald-950/40"
           >
-            <Plus className="w-4 h-4" /> Add Supplier
+            <Plus className="w-4 h-4" /> Add Shared Supplier
           </button>
         )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filtered.map((s) => {
-          const st = getStats(s);
+          const st = getStats(s, 'all');
           const contactList = normalizeContacts(s).filter((c) => c.label || c.phone);
           const displayId = s.supplierCode || `ID-${s.id.slice(0, 6).toUpperCase()}`;
           return (
             <div
               key={s.id}
-              onClick={() => setSelectedSupplier(s)}
+              onClick={() => {
+                setDetailCompanyFilter('all');
+                setSelectedSupplier(s);
+              }}
               className="glass-card rounded-3xl p-5 flex flex-col justify-between gap-4 hover:border-emerald-500/40 cursor-pointer transition group"
             >
               <div>
@@ -255,19 +481,19 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                   </div>
                   {isMaster && (
                     <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                      <button onClick={(e) => openEdit(s, e)} className="p-1.5 rounded-lg hover:bg-sky-500/20 text-sky-400" title="Edit supplier">
+                      <button onClick={(e) => openEdit(s, e)} className="p-1.5 rounded-lg hover:bg-sky-500/20 text-sky-400" title="Edit shared supplier">
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       <button
                         onClick={async (e) => {
                           e.stopPropagation();
-                          if (confirm(`Delete supplier ${s.name}?`)) {
-                            await deleteDoc(doc(db, 'companies', activeCompany, 'suppliers', s.id));
-                            notify?.('Supplier removed');
+                          if (confirm(`Delete shared supplier "${s.name}"? This removes it from both Trubeca & Asgard.`)) {
+                            await deleteDoc(doc(db, 'suppliers', s.id));
+                            notify?.('Shared supplier removed');
                           }
                         }}
                         className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400"
-                        title="Delete supplier"
+                        title="Delete shared supplier"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -298,7 +524,14 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
 
               <div className="pt-3 border-t border-white/5 space-y-2.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">{st.count} Purchase Orders</span>
+                  <span className="text-slate-400">
+                    {st.count} POs
+                    {isMaster && st.count > 0 && (
+                      <span className="text-[10px] text-slate-500 ml-1">
+                        (T:{st.trubecaCount} • A:{st.asgardCount})
+                      </span>
+                    )}
+                  </span>
                   <span className="font-semibold text-emerald-400 tabular-nums">₹{st.total.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-slate-500">
@@ -314,7 +547,7 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                     }}
                     className="w-full mt-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 py-2 text-xs font-semibold transition"
                   >
-                    <FilePlus2 className="w-3.5 h-3.5" /> Create PO for this Supplier
+                    <FilePlus2 className="w-3.5 h-3.5" /> Create PO ({activeCompanyLabel})
                   </button>
                 )}
               </div>
@@ -323,7 +556,7 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
         })}
         {filtered.length === 0 && (
           <div className="col-span-full glass-card rounded-3xl text-center text-slate-500 py-12 text-xs">
-            No suppliers found. Add suppliers here and click any card to view full order history or create a PO.
+            No shared suppliers found. Add a supplier once and it will appear for both Trubeca & Asgard.
           </div>
         )}
       </div>
@@ -340,11 +573,14 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
           >
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-4">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-mono text-xs font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30 px-2.5 py-0.5 rounded-lg">
                     {selectedSupplier.supplierCode || `ID-${selectedSupplier.id.slice(0, 6).toUpperCase()}`}
                   </span>
                   <h3 className="text-xl font-bold text-white">{selectedSupplier.name}</h3>
+                  <span className="text-[10px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 px-2 py-0.5 rounded-full">
+                    Shared Supplier
+                  </span>
                 </div>
                 <div className="text-xs text-slate-400 mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
                   {selectedSupplier.gstNo && <span className="font-mono text-slate-300">GSTIN: {selectedSupplier.gstNo}</span>}
@@ -363,7 +599,7 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white"
                   >
-                    <FilePlus2 className="w-4 h-4" /> Create PO
+                    <FilePlus2 className="w-4 h-4" /> Create PO ({activeCompanyLabel})
                   </button>
                 )}
                 <button onClick={() => setSelectedSupplier(null)} className="p-2 rounded-xl hover:bg-white/10 text-slate-400">
@@ -371,6 +607,28 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                 </button>
               </div>
             </div>
+
+            {isMaster && (
+              <div className="flex items-center gap-1.5">
+                {[
+                  { id: 'all', label: 'All Companies' },
+                  { id: 'trubeca', label: 'Trubeca' },
+                  { id: 'asgard', label: 'Asgard' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    onClick={() => setDetailCompanyFilter(opt.id)}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
+                      detailCompanyFilter === opt.id
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-slate-900 text-slate-400 border-white/10 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Summary KPIs */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -414,6 +672,7 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-900/90 text-slate-400 uppercase text-[10px]">
                     <tr>
+                      <th className="px-3 py-2.5">Company</th>
                       <th className="px-3 py-2.5">PO #</th>
                       <th className="px-3 py-2.5">Order Date</th>
                       <th className="px-3 py-2.5">Status</th>
@@ -428,7 +687,18 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                       const pd = getPoPaid(p);
                       return (
                         <tr key={p.id}>
-                          <td className="px-3 py-2 font-mono font-semibold text-emerald-300">{p.poNumber}</td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                p._company === 'asgard'
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : 'bg-emerald-500/20 text-emerald-300'
+                              }`}
+                            >
+                              {p._company === 'asgard' ? 'ASG' : 'TRB'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 font-mono font-semibold text-white">{p.poNumber}</td>
                           <td className="px-3 py-2 text-slate-300">{p.orderDate || p.createdAt?.slice(0, 10) || '—'}</td>
                           <td className="px-3 py-2 text-slate-200">{p.status || 'Pending'}</td>
                           <td className="px-3 py-2 text-right font-semibold text-white tabular-nums">₹{tot.toLocaleString('en-IN')}</td>
@@ -438,7 +708,7 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                       );
                     })}
                     {detailStats.pos.length === 0 && (
-                      <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-500">No purchase orders placed with this supplier yet.</td></tr>
+                      <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-500">No purchase orders placed with this supplier in this scope yet.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -454,6 +724,7 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-900/90 text-slate-400 uppercase text-[10px]">
                     <tr>
+                      <th className="px-3 py-2.5">Co.</th>
                       <th className="px-3 py-2.5">Medicine</th>
                       <th className="px-3 py-2.5">PO # & Date</th>
                       <th className="px-3 py-2.5 text-right">Qty Ord</th>
@@ -465,6 +736,17 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                   <tbody className="divide-y divide-white/5">
                     {detailItems.map((it, idx) => (
                       <tr key={idx}>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              it.company === 'asgard'
+                                ? 'bg-sky-500/20 text-sky-300'
+                                : 'bg-emerald-500/20 text-emerald-300'
+                            }`}
+                          >
+                            {it.company === 'asgard' ? 'ASG' : 'TRB'}
+                          </span>
+                        </td>
                         <td className="px-3 py-2 font-semibold text-white">{it.medicine}</td>
                         <td className="px-3 py-2 text-slate-400 font-mono">{it.poNumber} • {it.orderDate}</td>
                         <td className="px-3 py-2 text-right tabular-nums text-slate-200">{it.qtyOrdered || 0}</td>
@@ -476,7 +758,7 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
                       </tr>
                     ))}
                     {detailItems.length === 0 && (
-                      <tr><td colSpan={6} className="px-3 py-6 text-center text-slate-500">No medicine items ordered yet.</td></tr>
+                      <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-500">No medicine items ordered yet.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -486,12 +768,15 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
         </div>
       )}
 
-      {/* Add / Edit Supplier Modal */}
+      {/* Add / Edit Shared Supplier Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <form onSubmit={handleSave} className="w-full max-w-2xl glass-card rounded-3xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">{editingId ? 'Edit Supplier' : 'Add Supplier'}</h3>
+              <div>
+                <h3 className="text-base font-bold text-white">{editingId ? 'Edit Shared Supplier' : 'Add Shared Supplier'}</h3>
+                <p className="text-[11px] text-slate-400">Available in both Trubeca Life Sciences and Asgard Labs</p>
+              </div>
               <button type="button" onClick={() => setModalOpen(false)} className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400">
                 <X className="w-4 h-4" />
               </button>
@@ -566,7 +851,7 @@ export default function SuppliersModule({ companyId, isMaster, notify, onCreateP
 
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 rounded-xl bg-white/5 text-xs font-medium">Cancel</button>
-              <button type="submit" className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Save Supplier</button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">Save Shared Supplier</button>
             </div>
           </form>
         </div>
